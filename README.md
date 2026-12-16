@@ -41,6 +41,10 @@ As a superadmin, use **Create campaign** on the dashboard to save campaign detai
 
 **Configure** has the same sections and one **Save campaign** button. Select **Change recurrence** only when you want to revise the schedule; ordinary saves leave recurrence rules alone. You can schedule without any integrations. Full processing requires the exact, unique Obsidian folder name under `RPG/Campaigns`, such as `5 Friday - Blood Lords` (not the full path).
 
+Within a campaign, nonretired cast members (including the GM) must have distinct Discord usernames and distinct character names, ignoring case and surrounding whitespace. `GM` is reserved for the current GM. Retirement releases both names. GM access still uses the Discord account ID; if a Discord sign-in username collides with another current cast member, sign-in succeeds and that campaign keeps the previous roster username.
+
+Nonblank **Foundry world ID** and **Recording channel ID** are each unique across Active campaigns, even when posting or processing is off. Setup, Paused, and Ended campaigns may share them; activation requires resolving any conflicts. World IDs are compared without regard to case or surrounding whitespace. Use the internal Foundry world ID; it is required when posting is on and can be kept, edited, or cleared when posting is off. Recording IDs are optional and pasted whitespace is trimmed.
+
 To sign in with GM-only permissions, a configured superadmin can open `<APP_ORIGIN>/auth/login?mode=gm` directly and sign in with their own Discord account. This session shows only campaigns assigned to that account (an empty dashboard if none); edits are real. Use separate browser profiles to keep admin and GM-only sessions open at the same time. To return to admin access in the same profile, log out normally and sign in again through the usual Discord sign-in.
 
 The campaign **Audit** tab and API are available only to superadmins signed in without GM-only mode.

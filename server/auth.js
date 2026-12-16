@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { HttpError, name, parse, snowflake, zone } from './input.js';
+import { castConflict } from './campaigns.js';
 
 export const token = () => randomBytes(32).toString('base64url');
 export const digest = (value) => createHash('sha256').update(value).digest('hex');
@@ -157,18 +158,21 @@ export function auth(db, config) {
       const raw = gmOnly === true && admin ? `${gmPrefix}${token()}` : token();
       const existing = cookie(req, sessionKey);
       await db.$transaction(async (tx) => {
-        if (
-          !admin &&
-          !(await tx.campaign.findFirst({ where: { gmId: id }, select: { id: true } }))
-        )
-          throw new HttpError(403, 'No campaign assignment');
+        // Use the same campaign locks as roster writes, in ID order before reading the cast.
+        const campaigns = await tx.$queryRaw`SELECT id FROM "Campaign" WHERE "gmId" = ${id} ORDER BY id FOR UPDATE`;
+        if (!admin && !campaigns.length) throw new HttpError(403, 'No campaign assignment');
         await tx.account.upsert({ where: { id }, create: { id, handle, timezone: tz }, update: { handle } });
-        const gm = { discordId: id, isGm: true, retired: false, discordName: { not: handle } };
-        await tx.castMember.updateMany({
-          where: { ...gm, realName: { equals: tx.castMember.fields.discordName } },
-          data: { realName: handle, discordName: handle },
-        });
-        await tx.castMember.updateMany({ where: gm, data: { discordName: handle } });
+        for (const { id: campaignId } of campaigns) {
+          const gm = await tx.castMember.findFirst({
+            where: { campaignId, discordId: id, isGm: true, retired: false },
+          });
+          if (!gm || gm.discordName === handle) continue;
+          if (await castConflict(tx, campaignId, { discordName: handle }, gm.id)) continue;
+          await tx.castMember.update({
+            where: { id: gm.id },
+            data: { discordName: handle, ...(gm.realName === gm.discordName ? { realName: handle } : {}) },
+          });
+        }
         await tx.loginSession.deleteMany({
           where: {
             OR: [{ expiresAt: { lte: new Date() } }, ...(existing ? [{ hash: digest(existing) }] : [])],
@@ -182,7 +186,7 @@ export function auth(db, config) {
             expiresAt: new Date(Date.now() + sessionAge),
           },
         });
-      });
+      }, { timeout: 20000, isolationLevel: 'ReadCommitted' });
       res.cookie(sessionKey, raw, { ...opts, maxAge: sessionAge });
       res.redirect('/');
     },

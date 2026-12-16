@@ -194,9 +194,22 @@ test(
     await page.getByLabel('GM Discord handle', { exact: true }).fill('fixture-gm');
     await page.getByText('Foundry', { exact: true }).click();
     const world = page.getByLabel('Foundry world ID', { exact: true });
-    assert.equal(await world.isDisabled(), true);
-    await page.getByLabel('Foundry posting', { exact: true }).check();
+    const posting = page.getByLabel('Foundry posting', { exact: true });
+    assert.equal(await world.isEnabled(), true);
+    assert.equal(await marker(world).isVisible(), false);
+    await posting.check();
+    assert.equal(await marker(world).isVisible(), true);
+    assert.equal(await world.evaluate((input) => input.validity.valueMissing), true);
+    await world.fill('   ');
+    assert.equal(await world.evaluate((input) => input.validity.patternMismatch), true);
+    await posting.uncheck();
+    assert.equal(await marker(world).isVisible(), false);
     await world.fill('bloodlords');
+    await posting.check();
+    await page.getByText('Discord', { exact: true }).click();
+    const recording = page.getByLabel('Recording channel ID', { exact: true });
+    await recording.fill(' 123456789012345699 ');
+    assert.equal(await recording.inputValue(), '123456789012345699');
     const [create] = await Promise.all([
       page.waitForRequest((request) => request.url() === `${base}/api/ui/campaigns` && request.method() === 'POST'),
       page.getByRole('button', { name: 'Create campaign', exact: true }).click(),
@@ -205,6 +218,8 @@ test(
     const createdSettings = create.postDataJSON().settings;
     assert.equal(createdSettings.titlePrefix, '');
     assert.equal(createdSettings.foundryWorld, 'bloodlords');
+    assert.equal(createdSettings.foundryPosting, true);
+    assert.equal(createdSettings.recordingChannelId, '123456789012345699');
     await page.waitForURL(`**/campaigns/${id}`);
     await auditTab.click();
     await page.getByText('Campaign created', { exact: true }).waitFor();
@@ -215,6 +230,11 @@ test(
     assert.equal(await marker(startNumber).isVisible(), false);
     assert.equal(await prefix.inputValue(), 'Act I:');
     await prefix.fill('Act II:');
+    await page.getByText('Foundry', { exact: true }).click();
+    assert.equal(await world.inputValue(), 'bloodlords');
+    await world.fill('');
+    assert.equal(await world.evaluate((input) => input.validity.valid), true);
+    await world.fill('bloodlords');
     const [edit] = await Promise.all([
       page.waitForRequest((request) => request.url() === `${base}/api/ui/campaigns/${id}` && request.method() === 'PATCH'),
       page.getByRole('button', { name: 'Save campaign', exact: true }).click(),

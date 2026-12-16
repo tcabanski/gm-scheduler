@@ -283,6 +283,7 @@ export function CampaignForm({ campaign, save, api, bot }) {
               pattern="[0-9]{17,20}"
               list="discord-channels"
               defaultValue={s[key]}
+              onChange={key === 'recordingChannelId' ? (e) => { e.target.value = e.target.value.trim(); } : undefined}
             />
           ))}
         </div>
@@ -330,11 +331,12 @@ export function CampaignForm({ campaign, save, api, bot }) {
           label="Foundry world ID"
           name="foundryWorld"
           maxLength={300}
-          disabled={!foundry}
+          required={foundry}
+          pattern={foundry ? String.raw`.*\S.*` : undefined}
           defaultValue={s.foundryWorld}
           aria-describedby="foundry-world-help"
         />
-        <p id="foundry-world-help" className="quiet">Use the internal ID (e.g. bloodlords), not the display name.</p>
+        <p id="foundry-world-help" className="quiet">Use the internal ID (e.g. bloodlords), not the display name. Required when posting is enabled.</p>
       </Section>
       <Section title="Advanced options">
         <Field label="Fixed teaser">

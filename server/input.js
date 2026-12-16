@@ -92,10 +92,13 @@ export const settings = z.strictObject({
   guildId: optionalId,
   schedulingChannelId: optionalId,
   notesChannelId: optionalId,
-  recordingChannelId: optionalId,
+  recordingChannelId: z.string().trim().pipe(optionalId).default(''),
 }).refine((s) => s.mode !== 'full' || Boolean(s.obsidianFolder.trim()), {
   path: ['obsidianFolder'],
   message: 'Enter an Obsidian campaign folder for full processing',
+}).refine((s) => !s.foundryPosting || Boolean(s.foundryWorld), {
+  path: ['foundryWorld'],
+  message: 'Enter a Foundry world ID when posting is enabled',
 });
 export const settingsView = (stored) => {
   const { driveFolder, foundryServer, ...current } = stored;

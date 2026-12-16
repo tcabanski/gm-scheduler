@@ -262,14 +262,17 @@ components:
         obsidianFolder: {type: string}
         foundryWorld:
           type: string
-          description: Internal Foundry world ID, not the display name. May be blank.
+          description: Internal Foundry world ID, not the display name. Required when posting is enabled, otherwise may be blank. Nonblank IDs are unique across active campaigns ignoring case and surrounding whitespace, even when posting is off.
           example: bloodlords
         guildId: {$ref: '#/components/schemas/OptionalDiscordId'}
         schedulingChannelId: {$ref: '#/components/schemas/OptionalDiscordId'}
         notesChannelId: {$ref: '#/components/schemas/OptionalDiscordId'}
-        recordingChannelId: {$ref: '#/components/schemas/OptionalDiscordId'}
+        recordingChannelId:
+          $ref: '#/components/schemas/OptionalDiscordId'
+          description: Optional string ID. Surrounding whitespace is trimmed on save. Nonblank IDs are unique across active campaigns even when processing is off.
     Cast:
       type: object
+      description: Nonretired Discord usernames and character names are each unique per campaign after trimming and case folding. GM is reserved for the current GM. A Discord sign-in that would cause a roster username conflict leaves that roster entry unchanged.
       required: [id, campaignId, discordId, discordName, realName, characterName, companions, isGm, retired]
       properties:
         id: {$ref: '#/components/schemas/Uuid'}

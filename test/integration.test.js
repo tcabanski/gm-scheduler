@@ -89,7 +89,21 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   assert.equal(await db.slot.count({ where: { campaignId: id } }), slotCount);
   await call(`${c}/settings`, 403, { as: gm, method: 'PUT', body: {} });
   await call(`${ui}/admin/processing`, 403, { as: gm });
-  await call(`${c}/cast`, 200, { as: gm, method: 'POST', body: { discordName: 'player.fixture', characterName: 'Rook', companions: [{ type: 'Familiar', name: 'Pip' }] } });
+  const player = { discordName: 'player.fixture', characterName: 'Rook', companions: [{ type: 'Familiar', name: 'Pip' }] };
+  const addCast = (path, code, body, as = gm) => call(`${path}/cast`, code, { as, method: 'POST', body });
+  const editCast = (member, code, body) => call(`${c}/cast/${member}`, code, { as: gm, method: 'PATCH', body });
+  const rook = await addCast(c, 200, player);
+  assert.match((await addCast(c, 409, { ...player, discordName: ' PLAYER.FIXTURE ', characterName: 'Bard' })).error, /Discord username.*player\.fixture.*Rook/);
+  assert.match((await addCast(c, 409, { ...player, discordName: 'other.fixture', characterName: ' rOoK ' })).error, /Character name.*player\.fixture.*Rook/);
+  assert.match((await addCast(c, 409, { ...player, discordName: 'other.fixture', characterName: ' gm ' })).error, /Character name.*GM/);
+  await addCast(c, 404, player, other);
+  await editCast(rook.id, 200, { ...player, retired: false });
+  await editCast(rook.id, 409, { ...player, discordName: ' FIXTURE ', retired: false });
+  await editCast(rook.id, 200, { ...player, retired: true });
+  const reused = await addCast(c, 200, player);
+  await editCast(rook.id, 409, { ...player, retired: false });
+  await editCast(reused.id, 200, { ...player, retired: true });
+  await editCast(rook.id, 200, { ...player, retired: false });
   const [one, two] = gmView.next;
   await call(`${c}/content/1`, 200, { as: gm, method: 'PATCH', body: { title: 'Manual title' } });
   await call(`${c}/slots/${two.id}`, 200, { as: gm, method: 'PATCH', body: { duration: 90 } });
@@ -202,11 +216,52 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   assert.deepEqual([after.name, after.status, after.next[0].number, after.settings.foundryWorld, after.rules[0].pattern],
     ['Edited together', 'paused', 4, 'New world', 'biweekly']);
 
-  const races = await Promise.all([1, 2].map(() => fetch(`${base}${ui}/campaigns`, {
-    method: 'POST', headers: { ...sessions[admin], 'content-type': 'application/json' },
-    body: JSON.stringify({ ...setup, settings: { obsidianFolder: 'Concurrent folder' } }),
-  })));
-  assert.deepEqual(races.map(r => r.status).sort(), [201, 409]);
+  const recordingChannelId = '123456789012345699';
+  const putSettings = (path, code, body) => call(`${path}/settings`, code, { as: admin, method: 'PUT', body });
+  const claimsSettings = { foundryWorld: 'bloodlords', recordingChannelId };
+  await putSettings(c, 200, { ...adminView.settings, mode: 'off', recordingChannelId: ` ${recordingChannelId} ` });
+  assert.equal((await call(c, 200, { as: admin })).settings.recordingChannelId, recordingChannelId);
+  await post(400, { ...setup, status: 'setup', settings: { foundryPosting: true, foundryWorld: ' ' } });
+  await putSettings(secondPath, 400, { foundryPosting: true });
+  for (const [key, label] of [['foundryWorld', 'Foundry world ID'], ['recordingChannelId', 'Recording channel ID']]) {
+    const { error } = await post(409, { ...setup, settings: { [key]: claimsSettings[key] } });
+    assert.ok(error.includes(label) && error.includes(meta.name) && error.includes(id), error);
+  }
+  const { id: sharedId } = await post(201, { ...setup, status: 'setup', settings: claimsSettings });
+  const sharedPath = `${ui}/campaigns/${sharedId}`;
+  await addCast(sharedPath, 200, player);
+  await addCast(sharedPath, 409, player);
+  await patch(200, { ...meta, status: 'paused', settings: claimsSettings });
+  const blockingPlayer = { ...player, discordName: 'same-handle' };
+  const blocker = await addCast(secondPath, 200, blockingPlayer);
+  await addCast(secondPath, 409, { ...blockingPlayer, characterName: 'Other' });
+  assert.match((await patch(409, { ...meta, status: 'paused', gmId: other })).error, /Discord username.*same-handle/);
+  await patch(400, { ...meta, status: 'paused', settings: { foundryPosting: true, foundryWorld: ' ' } });
+  await patch(409, { ...meta, status: 'active' });
+  await call(sharedPath, 409, { as: admin, method: 'PATCH', body: { ...meta, status: 'active' } });
+  await patch(409, { ...meta, status: 'active', settings: { recordingChannelId } });
+  await patch(200, { ...meta, status: 'active', settings: {} });
+  await putSettings(secondPath, 409, { recordingChannelId });
+  await putSettings(secondPath, 409, { foundryWorld: '  BloodLORDS  ' });
+  await call(`${secondPath}/cast/${blocker.id}`, 200, { as: gm, method: 'PATCH', body: { ...blockingPlayer, retired: true } });
+  const replacementId = '100000000000000004';
+  await patch(200, { ...meta, status: 'ended', settings: claimsSettings, gmId: replacementId });
+  assert.equal((await read()).cast.find(row => row.isGm && !row.retired).discordId, replacementId);
+  await call(secondPath, 404, { as: gm });
+  await putSettings(c, 200, { ...adminView.settings, foundryWorld: '' });
+  await call(sharedPath, 200, { as: admin, method: 'PATCH', body: { ...meta, status: 'active' } });
+
+  for (const settings of [
+    { obsidianFolder: 'Concurrent folder' },
+    { foundryWorld: 'concurrent-world' },
+    { recordingChannelId: '123456789012345698' },
+  ]) {
+    const races = await Promise.all([1, 2].map(() => fetch(`${base}${ui}/campaigns`, {
+      method: 'POST', headers: { ...sessions[admin], 'content-type': 'application/json' },
+      body: JSON.stringify({ ...setup, settings }),
+    })));
+    assert.deepEqual(races.map(r => r.status).sort(), [201, 409]);
+  }
 
   const { id: draftId } = await post(201, { ...meta, rule: futureRule, settings: { obsidianFolder: '   ' } });
   await post(201, { ...meta, rule: futureRule, settings: { obsidianFolder: '   ' } });
@@ -226,11 +281,12 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   await call(c, 401, { as: gm });
 
   const localFetch = fetch;
+  let oauthHandle = 'same-handle';
   t.mock.method(globalThis, 'fetch', (url, options) => {
     if (url === 'https://discord.com/api/v10/oauth2/token')
       return Response.json({ access_token: options.body.get('code') });
     if (url === 'https://discord.com/api/v10/users/@me')
-      return Response.json({ id: options.headers.Authorization.slice('Bearer '.length), username: 'same-handle' });
+      return Response.json({ id: options.headers.Authorization.slice('Bearer '.length), username: oauthHandle });
     assert.equal(new URL(url).origin, base);
     return localFetch(url, options);
   });
@@ -256,8 +312,11 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   await call(`/auth/callback?code=${admin}&state=${redirect.searchParams.get('state')}`, 400,
     { headers: { cookie: `gm_oauth=${forged}.${signature}` } });
   await discordLogin(other, true, undefined, 403);
+  await addCast(sharedPath, 200, { ...player, discordName: ' Same-Handle ', characterName: 'Bard' }, admin);
   sessions[gm] = await discordLogin(gm, true);
   assert.match(sessions[gm].cookie, /^gm_session=[\w-]{43}$/);
+  assert.equal((await call(c, 200, { as: gm })).cast.find(row => row.isGm).discordName, 'same-handle');
+  assert.equal((await call(sharedPath, 200, { as: gm })).cast.find(row => row.isGm).discordName, 'fixture');
   sessions.restricted = await discordLogin(admin, true, admin);
   const me = await call(`${ui}/me`, 200, { as: 'restricted' });
   assert.deepEqual([me.id, me.admin], [admin, false]);
@@ -267,7 +326,20 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   assert.match(sessions[admin].cookie, /^gm_session=[\w-]{43}$/);
   assert.equal((await call(`${ui}/me`, 200, { as: admin })).admin, true);
   const { id: ownId } = await post(201, { ...meta, gmId: admin, rule: futureRule });
+  const ownPath = `${ui}/campaigns/${ownId}`;
+  const collision = await addCast(ownPath, 200, { ...player, discordName: 'New-Handle' }, admin);
+  oauthHandle = 'new-handle';
+  sessions[admin] = await discordLogin(admin, false, admin);
+  assert.equal((await call(`${ui}/me`, 200, { as: admin })).admin, true);
+  const ownCast = (await call(ownPath, 200, { as: admin })).cast;
+  assert.equal(ownCast.find(row => row.isGm).discordName, 'same-handle');
+  assert.equal(ownCast.find(row => row.id === collision.id).discordName, 'New-Handle');
+  assert.equal((await db.account.findUnique({ where: { id: admin } })).handle, 'new-handle');
+  const ownPatch = { ...meta, gmId: admin, status: 'setup' };
+  assert.match((await call(ownPath, 409, { as: admin, method: 'PATCH', body: ownPatch })).error, /Discord username.*New-Handle/);
+  await call(`${ownPath}/cast/${collision.id}`, 200, { as: admin, method: 'PATCH', body: { ...player, discordName: 'New-Handle', retired: true } });
   sessions.restricted = await discordLogin(admin, true, admin);
+  assert.equal((await call(ownPath, 200, { as: 'restricted' })).cast.find(row => row.isGm).discordName, 'new-handle');
   assert.deepEqual((await call(`${ui}/campaigns`, 200, { as: 'restricted' })).map(row => row.id), [ownId]);
   await call(c, 404, { as: 'restricted' });
   await call(`${ui}/campaigns/${ownId}/audit`, 403, { as: 'restricted' });

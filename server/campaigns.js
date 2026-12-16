@@ -51,15 +51,49 @@ const updateSchema = z.strictObject({
   rule: v.rule.optional(),
   settings: v.settings.optional(),
 });
-async function checkFolder(tx, { obsidianFolder }, id) {
-  if (!obsidianFolder.trim()) return;
-  // ponytail: add a JSON index if this scan gets large. ReadCommitted sees the prior claimant after the lock.
-  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('gm-scheduler:obsidian-folder'), hashtext(${obsidianFolder}))`;
-  const duplicate = await tx.campaign.findFirst({
-    where: { ...(id ? { id: { not: id } } : {}), settings: { path: ['obsidianFolder'], equals: obsidianFolder } },
-    select: { id: true },
+const fold = (s) => s?.trim().toLowerCase();
+async function checkSettings(tx, settings, status, id, checkFolder = true) {
+  const { obsidianFolder, foundryPosting } = settings;
+  if (foundryPosting && !settings.foundryWorld?.trim())
+    fail(400, 'foundryWorld: Enter a Foundry world ID when posting is enabled');
+  const others = id ? { id: { not: id } } : {};
+  const conflict = (field, c) => fail(409, `${field} already used by campaign "${c.name}" (${c.id}).`);
+  if (checkFolder && obsidianFolder?.trim()) {
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('gm-scheduler:obsidian-folder'), hashtext(${obsidianFolder}))`;
+    const duplicate = await tx.campaign.findFirst({
+      where: { ...others, settings: { path: ['obsidianFolder'], equals: obsidianFolder } },
+      select: { id: true, name: true },
+    });
+    if (duplicate) conflict('Obsidian campaign folder', duplicate);
+  }
+  if (status !== 'active' || ![settings.foundryWorld, settings.recordingChannelId].some((s) => s?.trim())) return;
+  // ponytail: one registry lock and scan; index claims if the registry grows. Read again after locking under ReadCommitted.
+  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('gm-scheduler:active-settings'), 0)`;
+  const active = await tx.campaign.findMany({
+    where: { ...others, status: 'active' },
+    select: { id: true, name: true, settings: true },
   });
-  if (duplicate) fail(409, 'That Obsidian campaign folder is already used by another campaign.');
+  for (const [key, label] of [['foundryWorld', 'Foundry world ID'], ['recordingChannelId', 'Recording channel ID']]) {
+    const value = fold(settings[key]);
+    const duplicate = value && active.find((c) => fold(c.settings[key]) === value);
+    if (duplicate) conflict(label, duplicate);
+  }
+}
+
+export async function castConflict(tx, campaignId, data, excludeId) {
+  const cast = await tx.castMember.findMany({
+    where: { campaignId, retired: false, ...(excludeId ? { id: { not: excludeId } } : {}) },
+    select: { discordName: true, characterName: true },
+  });
+  for (const [key, label] of [['discordName', 'Discord username'], ['characterName', 'Character name']]) {
+    if (data[key] === undefined) continue;
+    const match = cast.find((row) => fold(row[key]) === fold(data[key]));
+    if (match) return `${label} already used by cast member "${match.discordName}" ("${match.characterName}").`;
+  }
+}
+async function checkCast(tx, campaignId, data, excludeId) {
+  const conflict = await castConflict(tx, campaignId, data, excludeId);
+  if (conflict) fail(409, conflict);
 }
 const canChangeStartNumber = async (tx, c, now) =>
   c.status !== 'ended' &&
@@ -194,7 +228,7 @@ export function campaignRoutes(router, db) {
     const { rule, gmName, settings, ...data } = v.parse(createSchema, req.body);
     const id = await db.$transaction(
       async (tx) => {
-        await checkFolder(tx, settings);
+        await checkSettings(tx, settings, data.status);
         const handle = (await tx.account.findUnique({ where: { id: data.gmId } }))?.handle ?? gmName;
         const c = await tx.campaign.create({
           data: {
@@ -263,20 +297,22 @@ export function campaignRoutes(router, db) {
     ) {
       fail(409, 'The starting session number is locked to protect the existing schedule and session history.');
     }
-    if (settings) await checkFolder(tx, settings, c.id);
+    await checkSettings(tx, settings ?? c.settings, data.status, c.id, settings !== undefined);
     if (rule) await saveRule(tx, c, rule, now, req.actor);
     const handle = (await tx.account.findUnique({ where: { id: data.gmId } }))?.handle ?? gmName;
+    const currentGm = await tx.castMember.findFirst({ where: { campaignId: c.id, isGm: true, retired: false } });
     if (data.gmId !== c.gmId) {
+      const gm = gmData(data.gmId, handle);
+      await checkCast(tx, c.id, gm, currentGm?.id);
       await tx.castMember.updateMany({
         where: { campaignId: c.id, isGm: true, retired: false },
         data: { retired: true },
       });
-      await tx.castMember.create({ data: { campaignId: c.id, ...gmData(data.gmId, handle) } });
-    } else
-      await tx.castMember.updateMany({
-        where: { campaignId: c.id, isGm: true, retired: false },
-        data: { discordName: handle },
-      });
+      await tx.castMember.create({ data: { campaignId: c.id, ...gm } });
+    } else if (currentGm && handle !== currentGm.discordName) {
+      await checkCast(tx, c.id, { discordName: handle }, currentGm.id);
+      await tx.castMember.update({ where: { id: currentGm.id }, data: { discordName: handle } });
+    }
     const updated = await tx.campaign.update({ where: { id: c.id }, data: { ...data, settings } });
     if (rule || updated.status !== 'ended' || updated.startNumber !== c.startNumber)
       await reconcile(tx, updated, now, { revise: Boolean(rule) });
@@ -293,7 +329,7 @@ export function campaignRoutes(router, db) {
   route('put', '/settings', async (req, tx, c) => {
     requireAdmin(req);
     const settings = v.parse(v.settings, req.body);
-    await checkFolder(tx, settings, c.id);
+    await checkSettings(tx, settings, c.status, c.id);
     await tx.campaign.update({ where: { id: c.id }, data: { settings } });
     await audit(tx, c, req.actor, 'settings.saved');
     return { ok: true };
@@ -301,6 +337,7 @@ export function campaignRoutes(router, db) {
   route('post', '/cast', async (req, tx, c) => {
     editable(c);
     const data = v.parse(v.cast, req.body);
+    await checkCast(tx, c.id, data);
     const row = await tx.castMember.create({
       data: { ...data, realName: data.realName || data.discordName, campaignId: c.id },
     });
@@ -324,6 +361,7 @@ export function campaignRoutes(router, db) {
     } else {
       data = v.parse(v.cast.extend({ retired: z.boolean() }), req.body);
       data.realName ||= data.discordName;
+      if (!data.retired) await checkCast(tx, c.id, data, member.id);
     }
     const row = await tx.castMember.update({ where: { id: member.id }, data });
     await audit(tx, c, req.actor, 'cast.updated', {

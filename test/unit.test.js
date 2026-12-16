@@ -8,7 +8,16 @@ import {
   numbering,
   occurrences,
 } from '../server/schedule.js';
-import { date, instant, rule as schema, zone } from '../server/input.js';
+import { date, instant, rule as schema, settings, zone } from '../server/input.js';
+
+test('Foundry posting requires a world ID; recording IDs remain trimmed strings', () => {
+  assert.equal(settings.safeParse({ foundryPosting: true, foundryWorld: ' ' }).success, false);
+  assert.equal(settings.parse({ foundryPosting: true, foundryWorld: ' world ' }).foundryWorld, 'world');
+  assert.equal(settings.parse({ foundryWorld: ' world ' }).foundryWorld, 'world');
+  assert.equal(settings.parse({ recordingChannelId: ' 123456789012345699 ' }).recordingChannelId, '123456789012345699');
+  assert.equal(settings.parse({ recordingChannelId: ' ' }).recordingChannelId, '');
+  assert.equal(settings.safeParse({ recordingChannelId: '1234567890123456x' }).success, false);
+});
 
 const rule = {
   firstDate: '2026-03-01',
