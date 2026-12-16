@@ -1,0 +1,81 @@
+# GM Scheduler — The Campaign Ledger
+
+A dark, responsive campaign scheduler for Discord-authenticated GMs and superadmins. One Node/Express app serves the Vite build and both APIs; PostgreSQL stores schedules, sessions, audit events and API-key hashes.
+
+## Quick start with Docker Compose
+
+Use Docker Compose v2 or later. The [container guide](docs/containers.md) covers the network, persistent volume and upgrade behavior. The images use Node.js **26.15.0 LTS** and PostgreSQL **18.7**.
+
+1. Copy `.env.example` to `.env` and `admins.example.json` to `admins.json`. Replace the example admins with your own Discord IDs and handles. Keep both local files out of Git.
+2. Register the exact redirect URL `APP_ORIGIN/auth/callback` in Discord (for local testing, `http://127.0.0.1:3000/auth/callback`). Set `APP_ORIGIN`, `DISCORD_CLIENT_ID`, and `DISCORD_CLIENT_SECRET`. A bot token is optional for channel suggestions.
+3. Generate **two different** random values with `openssl rand -hex 32` for `POSTGRES_PASSWORD` and `COOKIE_SECRET`. Compose sets `DATABASE_URL` internally. Use an HTTPS origin behind a trusted proxy for remote access.
+4. Run `docker compose config --quiet`, then `docker compose up --build -d`. Check `docker compose ps -a`. Expect a healthy `db`, `migrate` exited with status 0, and a healthy `app` on `127.0.0.1:3000`. Open the configured origin, sign in and create your first campaign. Set it to **active** under **Configure** when ready.
+
+`docker compose down` retains the database. Do not use `-v` unless you intend to erase it. Back up the database before upgrading. To upgrade, check out the new version and repeat step 4.
+
+## Local development without Docker
+
+Requires Node.js 26.15.0 LTS (see `.nvmrc`), npm, a PostgreSQL database, and a Discord developer application.
+
+```sh
+npm ci
+cp .env.example .env
+cp admins.example.json admins.json
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+- In `.env`, set `DATABASE_URL`, `APP_ORIGIN`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `COOKIE_SECRET` (use the generated value). `APP_ORIGIN` is the browser-facing origin, with HTTPS required except for HTTP loopback.
+- Register **exactly** `<APP_ORIGIN>/auth/callback` in the Discord application's OAuth2 redirects, e.g. `http://127.0.0.1:3000/auth/callback`. The only OAuth scope is `identify`.
+- Edit the ignored `admins.json`: an array of `{ "id": "…", "handle": "…" }` entries. Use Discord Developer Mode → Copy User ID. IDs are strings; handles are display labels, never access checks. `ADMINS_FILE` overrides the path. Restart after editing. Keep any custom file outside version control as well.
+- Optional: `HOST` (default `127.0.0.1`), `PORT` (default `3000`), `TRUST_PROXY=1` (only behind exactly one trusted reverse proxy that replaces forwarded headers), and `DISCORD_BOT_TOKEN` (lookup only; give the bot only necessary read access). Manual guild/channel IDs work without a bot.
+
+```sh
+npm run db:deploy       # applies checked-in migrations; run before first start and after upgrades
+npm run build
+npm start
+```
+
+Open `APP_ORIGIN`. For Vite hot reload, set that origin to `http://127.0.0.1:5173`, register its OAuth callback, and run `npm start` and `npm run dev` in two terminals; Vite proxies API/auth to port 3000. Make the first campaign as a listed superadmin. It starts in **setup**; activate it from **Configure** to make it visible to schedule clients. Assign the GM by Discord ID even if they have not signed in. The first roster entry is always the current GM; retired players and prior GMs remain visible.
+
+## Scheduling behavior
+
+- The dashboard shows the next slot. A campaign shows the latest started slot and four upcoming sessions, with separate further, past and skipped views. The profile menu sets the IANA timezone; the first OAuth login uses the browser timezone. Individual session edits use the profile timezone. Recurrence settings are defined in the campaign timezone.
+- The first date anchors each rule; for monthly rules it is always the first occurrence, and subsequent months use the chosen nth/last matching weekday. Missing fifth weekdays are omitted. **Honors US DST** keeps wall time in the selected zone (its IANA rules govern DST); unchecked keeps the first date's UTC clock time. Ambiguous wall times use the earlier instant; nonexistent times advance by the gap. Times in the API are UTC ISO `Z` and stored as `timestamptz`.
+- Recurrence extends through twelve calendar months on startup, hourly and on schedule access; reruns do not duplicate slots. Changes are effective-dated in the local calendar, preserve started history, and retain future overrides on unchanged slot dates. Setup can replace its initial rule before any slot starts. Initial anchors may be up to one year in the past; this is not a bulk history importer. Paused schedules remain visible internally but are not published and cannot start new processing; ended campaigns stop extending.
+- Title/teaser belong to the session number; time/duration overrides belong to the calendar slot. Skipping and restoring move numbers transactionally without moving their content. Only an unprocessed future slot or the latest started slot can change its skipped state. A future slot's time edit may not change its date in either the profile or slot timezone. Extra dates are future-only and one slot per campaign local date. Start numbering at 0, or for a campaign starting at 1 insert an explicit Session 0 before all numbered sessions. Started numbered history and attempted processing are protected from renumbering.
+- Manual title and teaser edits lock each field independently against automation. Type notes intended for players into title/teaser only; **schedule readers see those strings**, so do not put personal data there.
+
+## External API
+
+Contract: [openapi.yaml](openapi.yaml). `/api/ui` is a private browser API protected by server-side sessions, exact origin checks and a CSRF token. Use `/api/v1` for clients. Superadmins issue, rotate, and revoke scoped keys from **API keys**. The plaintext appears once; store it securely. `Authorization: Bearer <key>` is required. Keys are installation-wide within their scopes; do not give a public schedule client a workflow key.
+
+| Method and path (under `/api/v1`) | Scope | Behavior |
+| --- | --- | --- |
+| `GET /schedule` | `schedule:read` | Active campaign list, with guild and scheduling channel IDs |
+| `GET /campaigns/{id}/schedule` | `schedule:read` | Active campaign's upcoming, non-skipped schedule; no cast or process data |
+| `GET /campaigns` | `workflow:read` | Discover campaign IDs, names and statuses |
+| `GET /campaigns/{id}/workflow` | `workflow:read` | Schedule rules, description, numbering, integration settings, Discord routing and roster including retirees |
+| `GET /campaigns/{id}/sessions?offset=0` | `workflow:read` | Up to 100 slot and processing-status records; includes skipped slots |
+| `POST /campaigns/{id}/sessions/{slot}/processing/start` | `processing:write` | Bind a first attempt to a started session in an active, enabled campaign |
+| `PUT /campaigns/{id}/sessions/{slot}/processing/result` | `processing:write` | Report `attempt`, `status`, and optional `reason`/`lastError` for the current attempt |
+| `POST /processing/retries/claim` | `processing:write` | Atomically claim a superadmin's one-use retry; `204` when none is eligible |
+| `PATCH /campaigns/{id}/next-content` | `content:write` | Send current upcoming `slotId`, `number`, and `title` and/or `teaser`; switches/manual locks can make this a no-op |
+
+Workers should record the returned attempt number and pass it back when reporting a result. An old result cannot replace a newer attempt. Send meaningful error text without secrets. **Processing** is the superadmin-only status, error and retry view. Workers are responsible for interpreting the configured processing mode, posting and delivery switches; independently configured next-content writes are enforced by this app.
+
+## Tests
+
+```sh
+npm test                                 # no database or network
+npm run build
+npm run test:browser                     # built UI, local HTTP only, synthetic API fixtures
+TEST_DATABASE_URL='postgresql://…' npm run test:integration
+```
+
+The browser test uses system Chromium (`CHROMIUM_PATH` overrides detection) or an already-installed Playwright Chromium. It checks mobile layout, profile-zone editing, campaign access controls in the UI and the anonymous landing page without calling Discord. The PostgreSQL test skips without `TEST_DATABASE_URL`. Supply an **isolated** test database with permission to create/drop schemas; the test migrates and removes a fresh randomly named schema. It tests actual session middleware using test-only database fixtures, not a production login bypass. It never calls Discord or a third-party service.
+
+## V1 limits
+
+- No recording, transcription, summaries, calendar sync, Discord posting, Foundry calls, or file/notes delivery. OAuth and optional superadmin-triggered channel autocomplete are the only external network calls at runtime.
+- A worker crash after claiming can leave an attempt in `processing`; it needs a matching failure result before a superadmin can request another retry. No lease expiry or autonomous retry.
+- Rate limits are in process. Use one app instance for a shared limit, or put a shared limit at the trusted proxy. Local admin changes require a restart. Public schedule reads are scoped bearer reads, not anonymous.

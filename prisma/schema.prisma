@@ -1,0 +1,159 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum CampaignStatus {
+  setup
+  active
+  paused
+  ended
+}
+
+enum Pattern {
+  weekly
+  biweekly
+  monthly
+  manual
+}
+
+enum ProcessStatus {
+  pending
+  processing
+  succeeded
+  failed
+}
+
+model Account {
+  id       String         @id
+  handle   String
+  timezone String         @default("UTC")
+  sessions LoginSession[]
+}
+
+model LoginSession {
+  hash      String   @id
+  accountId String
+  account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  csrf      String
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
+}
+
+model Campaign {
+  id          String         @id @default(uuid())
+  name        String
+  shortName   String
+  system      String
+  description String
+  status      CampaignStatus @default(setup)
+  gmId        String
+  startNumber Int
+  settings    Json
+  rules       Rule[]
+  cast        CastMember[]
+  slots       Slot[]
+  content     Content[]
+  audit       Audit[]
+
+  @@index([gmId])
+}
+
+model CastMember {
+  id            String   @id @default(uuid())
+  campaignId    String
+  campaign      Campaign @relation(fields: [campaignId], references: [id])
+  discordId     String?
+  discordName   String
+  realName      String
+  characterName String
+  companions    Json
+  isGm          Boolean  @default(false)
+  retired       Boolean  @default(false)
+
+  @@index([campaignId])
+}
+
+model Rule {
+  id         String   @id @default(uuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id])
+  effective  String
+  firstDate  String
+  localTime  String
+  timezone   String
+  honorsDst  Boolean
+  duration   Int
+  pattern    Pattern
+  ordinal    Int?
+
+  @@unique([campaignId, effective])
+}
+
+model Content {
+  campaignId   String
+  campaign     Campaign @relation(fields: [campaignId], references: [id])
+  number       Int
+  title        String   @default("")
+  teaser       String   @default("")
+  titleManual  Boolean  @default(false)
+  teaserManual Boolean  @default(false)
+  slot         Slot?
+
+  @@id([campaignId, number])
+}
+
+model Slot {
+  id               String        @id @default(uuid())
+  campaignId       String
+  campaign         Campaign      @relation(fields: [campaignId], references: [id])
+  date             String
+  timezone         String
+  startsAt         DateTime      @db.Timestamptz(3)
+  duration         Int
+  durationOverride Int?
+  timeOverride     DateTime?     @db.Timestamptz(3)
+  extra            Boolean       @default(false)
+  sessionZero      Boolean       @default(false)
+  cancelled        Boolean       @default(false)
+  skipped          Boolean       @default(false)
+  number           Int?
+  content          Content?      @relation(fields: [campaignId, number], references: [campaignId, number])
+  processStatus    ProcessStatus @default(pending)
+  lastError        String?
+  reason           String?
+  attempts         Int           @default(0)
+  processUpdatedAt DateTime?     @db.Timestamptz(3)
+  retryRequestedAt DateTime?     @db.Timestamptz(3)
+  retryClaimedAt   DateTime?     @db.Timestamptz(3)
+
+  @@unique([campaignId, number])
+  @@unique([campaignId, date])
+  @@index([campaignId, startsAt])
+}
+
+model Audit {
+  id         String   @id @default(uuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id])
+  actor      String
+  action     String
+  detail     Json
+  at         DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([campaignId, at])
+}
+
+model ApiKey {
+  id        String    @id @default(uuid())
+  label     String
+  hash      String    @unique
+  scopes    String[]
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+}

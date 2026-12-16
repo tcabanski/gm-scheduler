@@ -1,0 +1,143 @@
+import { useEffect, useState } from 'react';
+import { Temporal } from '@js-temporal/polyfill';
+
+export const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+export const zones = ['UTC', ...Intl.supportedValuesOf('timeZone')];
+export const today = (zone) => Temporal.Now.plainDateISO(zone).toString();
+export const wall = (iso, zone) =>
+  Temporal.Instant.from(iso).toZonedDateTimeISO(zone).toPlainDateTime().toString({ smallestUnit: 'minute' });
+export const utc = (local, zone) =>
+  new Date(Temporal.PlainDateTime.from(local).toZonedDateTime(zone).epochMilliseconds).toISOString();
+export const when = (iso, zone) =>
+  iso
+    ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: zone }).format(
+        new Date(iso),
+      )
+    : '—';
+export async function request(path, method = 'GET', data, csrf) {
+  const response = await fetch(`/api/ui${path}`, {
+    method,
+    headers: {
+      ...(data === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(method === 'GET' || !csrf ? {} : { 'X-CSRF-Token': csrf }),
+    },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+  if (response.status === 204) return null;
+  const json = await response.json();
+  if (!response.ok)
+    throw Object.assign(new Error(json.error || 'Request failed'), { status: response.status });
+  return json;
+}
+export function useLoad(load, deps) {
+  const [state, set] = useState({ loading: true });
+  useEffect(() => {
+    let live = true;
+    set({ loading: true });
+    load().then(
+      (value) => live && set({ value }),
+      (error) => live && set({ error }),
+    );
+    return () => {
+      live = false;
+    };
+  }, deps);
+  return state;
+}
+export function State({ state, children }) {
+  if (state.loading) return <p role="status">Consulting the ledger…</p>;
+  if (state.error)
+    return (
+      <p role="alert" className="error">
+        {state.error.message}
+      </p>
+    );
+  return children(state.value);
+}
+export function Task({ children }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState(false);
+  async function run(fn) {
+    setBusy(true);
+    setError('');
+    setDone(false);
+    try {
+      await fn();
+      setDone(true);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      {children(run, busy)}
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {done && (
+        <p role="status" className="success">
+          Saved.
+        </p>
+      )}
+    </>
+  );
+}
+export function Form({ onSave, children, label = 'Save', className }) {
+  return (
+    <Task>
+      {(run, busy) => (
+        <form
+          className={className}
+          onSubmit={(event) => {
+            event.preventDefault();
+            const data = new FormData(event.currentTarget);
+            run(() => onSave(data));
+          }}
+        >
+          <fieldset disabled={busy}>
+            {children}
+            <div className="actions">
+              <button className="primary">{busy ? 'Saving…' : label}</button>
+            </div>
+          </fieldset>
+        </form>
+      )}
+    </Task>
+  );
+}
+export function Field({ label, children, ...props }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      {children ?? <input {...props} />}
+    </label>
+  );
+}
+export function Check({ label, name, checked }) {
+  return (
+    <label className="check">
+      <input type="checkbox" name={name} defaultChecked={checked} /> {label}
+    </label>
+  );
+}
+export function Badge({ status }) {
+  return <span className={`badge ${status}`}>{status}</span>;
+}
+export function PageNav({ offset, more, size, set }) {
+  return (
+    <div className="actions">
+      <button disabled={!offset} onClick={() => set(Math.max(0, offset - size))}>
+        Previous
+      </button>
+      <span className="quiet">Page {Math.floor(offset / size) + 1}</span>
+      <button disabled={!more} onClick={() => set(offset + size)}>
+        Next page
+      </button>
+    </div>
+  );
+}

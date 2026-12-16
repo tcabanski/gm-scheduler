@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { PrismaClient } from '@prisma/client';
+import { Temporal } from '@js-temporal/polyfill';
+import { makeApp } from '../server/app.js';
+import { digest, token } from '../server/auth.js';
+
+const url = process.env.TEST_DATABASE_URL;
+test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifecycle', { skip: !url }, async t => {
+  // Use a fresh schema even on repeated runs. Never read DATABASE_URL or a local .env.
+  const isolated = new URL(url);
+  const schema = `gm_test_${token().replace(/[^a-z0-9]/gi, '').toLowerCase()}`;
+  isolated.searchParams.set('schema', schema);
+  const db = new PrismaClient({ datasourceUrl: isolated.href });
+  t.after(async () => { try { await db.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`); } finally { await db.$disconnect(); } });
+  const scratch = mkdtempSync(join(tmpdir(), 'gm-migrate-'));
+  try {
+    cpSync('prisma', join(scratch, 'prisma'), { recursive: true });
+    execFileSync(process.execPath, [resolve('node_modules/prisma/build/index.js'), 'migrate', 'deploy'], {
+      cwd: scratch, env: { ...process.env, DATABASE_URL: isolated.href, CHECKPOINT_DISABLE: '1' }, stdio: 'pipe',
+    });
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+  const admin = '100000000000000001', gm = '100000000000000002', other = '100000000000000003';
+  const admins = new Map([[admin, 'admin-fixture']]);
+  const config = { admins, origin: 'http://127.0.0.1', secure: false, secret: token(), clientId: admin };
+  const server = makeApp(db, config, { staticDir: false }).listen(0, '127.0.0.1');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  config.origin = base;
+  const sessions = {};
+  async function login(id) {
+    const raw = token(), csrf = token();
+    await db.account.create({ data: { id, handle: id === other ? 'same-handle' : 'fixture', timezone: 'UTC' } });
+    await db.loginSession.create({ data: { hash: digest(raw), csrf, accountId: id, expiresAt: new Date(Date.now() + 3600000) } });
+    sessions[id] = { cookie: `gm_session=${raw}`, origin: base, 'x-csrf-token': csrf };
+  }
+  async function call(path, code, { as, key, method = 'GET', body, headers } = {}) {
+    const response = await fetch(base + path, { method, headers: { ...sessions[as], ...(key ? { authorization: `Bearer ${key}` } : {}),
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await response.text();
+    assert.equal(response.status, code, `${method} ${path}: ${text}`);
+    return text ? JSON.parse(text) : null;
+  }
+  await login(admin);
+  await login(other);
+  await call('/api/ui/me', 401);
+  const authStart = await fetch(`${base}/auth/login?tz=Asia%2FTokyo`, { redirect: 'manual' });
+  assert.equal(authStart.status, 302);
+  const redirect = new URL(authStart.headers.get('location'));
+  assert.equal(redirect.origin, 'https://discord.com');
+  assert.equal(redirect.searchParams.get('scope'), 'identify');
+  assert.equal(redirect.searchParams.get('redirect_uri'), `${base}/auth/callback`);
+  assert.equal(redirect.searchParams.get('state').length, 43);
+  const oauthCookie = authStart.headers.get('set-cookie');
+  assert.match(oauthCookie, /HttpOnly; SameSite=Lax/i);
+  await call('/auth/callback?code=fixture&state=wrong', 400, { headers: { cookie: oauthCookie.split(';')[0] } });
+  const today = Temporal.Now.plainDateISO('UTC');
+  const d = n => today.add({ days: n }).toString();
+  const ui = '/api/ui';
+  const firstRule = { effective: d(-1), firstDate: d(-1), localTime: '09:00', timezone: 'UTC', honorsDst: true, duration: 120, pattern: 'weekly' };
+  const meta = { name: 'Fixture campaign', shortName: 'FC', system: 'Fixture system', description: 'Synthetic content', gmId: gm, gmName: 'same-handle' };
+  await call(`${ui}/campaigns`, 403, { as: admin, method: 'POST', body: {}, headers: { 'x-csrf-token': '' } });
+  const { id } = await call(`${ui}/campaigns`, 201, { as: admin, method: 'POST', body: { ...meta, rule: firstRule } });
+  const c = `${ui}/campaigns/${id}`, api = `/api/v1/campaigns/${id}`;
+  assert.deepEqual(await call(`${ui}/campaigns`, 200, { as: other }), []);
+  await call(c, 404, { as: other });
+  await login(gm);
+  await call(c, 200, { as: admin, method: 'PATCH', body: { ...meta, status: 'active' } });
+  const gmView = await call(c, 200, { as: gm });
+  assert.equal(gmView.cast[0].isGm, true);
+  assert.equal(gmView.cast[0].characterName, 'GM');
+  assert.deepEqual(gmView.cast[0].companions, []);
+  for (const change of [{ characterName: 'Player' }, { companions: [{ name: 'Pip', type: 'Familiar' }] }]) {
+    await call(`${c}/cast/${gmView.cast[0].id}`, 400, { as: gm, method: 'PATCH', body: { realName: 'GM', ...change } });
+  }
+  await call(`${c}/settings`, 400, { as: admin, method: 'PUT', body: { obsidianFolder: '../unrelated' } });
+  assert.equal(gmView.settings, undefined);
+  assert.equal(gmView.latest.number, 0);
+  assert.equal(gmView.next.length, 4);
+  const slotCount = await db.slot.count({ where: { campaignId: id } });
+  assert.deepEqual((await call(c, 200, { as: gm })).next.map(s => s.id), gmView.next.map(s => s.id));
+  assert.equal(await db.slot.count({ where: { campaignId: id } }), slotCount);
+  await call(`${c}/settings`, 403, { as: gm, method: 'PUT', body: {} });
+  await call(`${ui}/admin/processing`, 403, { as: gm });
+  await call(`${c}/cast`, 200, { as: gm, method: 'POST', body: { discordName: 'player.fixture', characterName: 'Rook', companions: [{ type: 'Familiar', name: 'Pip' }] } });
+  const [one, two] = gmView.next;
+  await call(`${c}/content/1`, 200, { as: gm, method: 'PATCH', body: { title: 'Manual title' } });
+  await call(`${c}/slots/${two.id}`, 200, { as: gm, method: 'PATCH', body: { duration: 90 } });
+  await call(`${c}/slots/${one.id}/skip`, 200, { as: gm, method: 'PUT', body: { skipped: true } });
+  const moved = (await call(c, 200, { as: gm })).next[0];
+  assert.deepEqual([moved.id, moved.number, moved.duration, moved.content.title], [two.id, 1, 90, 'Manual title']);
+  await call(`${c}/slots/${one.id}/skip`, 200, { as: gm, method: 'PUT', body: { skipped: false } });
+  await call(`${c}/rule`, 200, { as: admin, method: 'PUT', body: { ...firstRule, effective: d(7), firstDate: d(13), duration: 150, pattern: 'biweekly' } });
+  const revised = await call(c, 200, { as: gm });
+  assert.equal(revised.latest.id, gmView.latest.id);
+  assert.equal(revised.next[1].duration, 90);
+  assert.equal(revised.next[1].id, two.id);
+  await call(`${c}/settings`, 200, { as: admin, method: 'PUT', body: { mode: 'full', updateNextTitle: true, updateNextTeaser: true, fixedTeaser: 'Fixed', guildId: admin, schedulingChannelId: other } });
+  const keyPath = `${ui}/admin/keys`;
+  const issue = (label, scopes) => call(keyPath, 201, { as: admin, method: 'POST', body: { label, scopes } });
+  const reader = await issue('schedule fixture', ['schedule:read']);
+  const worker = await issue('worker fixture', ['workflow:read', 'processing:write', 'content:write']);
+  assert.equal(await db.apiKey.count({ where: { hash: digest(reader.key) } }), 1);
+  assert.ok((await call(keyPath, 200, { as: admin })).every(k => !k.key && !k.hash));
+  await call(`${api}/schedule`, 401);
+  await call(`${api}/workflow`, 403, { key: reader.key });
+  await call('/api/v1/campaigns', 403, { key: reader.key });
+  const all = await call('/api/v1/campaigns', 200, { key: worker.key });
+  assert.deepEqual(all.map(row => row.id), [id]);
+  const workflow = await call(`${api}/workflow`, 200, { key: worker.key });
+  assert.equal(workflow.startNumber, 0);
+  assert.equal(workflow.rules[0].pattern, 'biweekly');
+  assert.equal(workflow.cast[0].characterName, 'GM');
+  const publicView = await call(`${api}/schedule`, 200, { key: reader.key });
+  assert.equal(publicView.routing.schedulingChannelId, other);
+  assert.equal(publicView.cast, undefined);
+  assert.equal(publicView.settings, undefined);
+  assert.equal(publicView.sessions[0].startsAt, one.startsAt);
+  const updated = await call(`${api}/next-content`, 200, { key: worker.key, method: 'PATCH', body: { slotId: one.id, number: 1, title: 'Ignored', teaser: 'Substituted' } });
+  assert.deepEqual(updated.updated, ['teaser']);
+  const current = (await call(c, 200, { as: gm })).next[0].content;
+  assert.deepEqual([current.title, current.teaser], ['Manual title', 'Fixed']);
+  const processPath = `${api}/sessions/${gmView.latest.id}/processing`;
+  const start = await call(`${processPath}/start`, 200, { key: worker.key, method: 'POST' });
+  assert.equal(start.attempts, 1);
+  await call(`${c}/slots/${gmView.latest.id}/skip`, 409, { as: gm, method: 'PUT', body: { skipped: true } });
+  const error = 'synthetic private processing error';
+  await call(`${processPath}/result`, 200, { key: worker.key, method: 'PUT', body: { attempt: 1, status: 'failed', lastError: error } });
+  assert.equal((await call(`${ui}/admin/processing`, 200, { as: admin })).rows[0].lastError, error);
+  assert.ok(!(await call(`${c}/audit`, 200, { as: gm })).rows.some(row => row.action.startsWith('processing.')));
+  assert.ok(!JSON.stringify(await call(c, 200, { as: gm })).includes(error));
+  const history = await call(`${c}/audit`, 200, { as: gm });
+  assert.ok(history.rows.every(row => !row.action.startsWith('processing.') && !row.actor.startsWith('key:')));
+  const sessionList = await call(`${api}/sessions`, 200, { key: worker.key });
+  assert.equal(sessionList.rows.find(s => s.id === gmView.latest.id).processing.lastError, error);
+  const retry = `${ui}/admin/processing/${gmView.latest.id}/retry`;
+  await call(retry, 200, { as: admin, method: 'POST' });
+  await call(retry, 409, { as: admin, method: 'POST' });
+  const claim = '/api/v1/processing/retries/claim';
+  const claims = await Promise.all([1, 2].map(() => fetch(base + claim, { method: 'POST', headers: { authorization: `Bearer ${worker.key}` } })));
+  assert.deepEqual(claims.map(r => r.status).sort(), [200, 204]);
+  assert.equal((await claims.find(r => r.status === 200).json()).attempts, 2);
+  await call(`${processPath}/result`, 409, { key: worker.key, method: 'PUT', body: { attempt: 1, status: 'succeeded' } });
+  await call(`${processPath}/result`, 200, { key: worker.key, method: 'PUT', body: { attempt: 2, status: 'succeeded' } });
+  const rotated = await call(`${keyPath}/${reader.id}/rotate`, 201, { as: admin, method: 'POST' });
+  await call('/api/v1/schedule', 401, { key: reader.key });
+  await call('/api/v1/schedule', 200, { key: rotated.key });
+  await call(`${keyPath}/${rotated.id}`, 204, { as: admin, method: 'DELETE' });
+  await call('/api/v1/schedule', 401, { key: rotated.key });
+  await call(`${ui}/logout`, 204, { as: gm, method: 'POST' });
+  await call(c, 401, { as: gm });
+});

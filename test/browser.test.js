@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { makeApp } from '../server/app.js';
+
+const executablePath =
+  process.env.CHROMIUM_PATH ??
+  ['/usr/bin/chromium', '/usr/local/sbin/chromium', chromium.executablePath()].find(existsSync);
+test(
+  'mobile and desktop UI, local time edit, and anonymous landing',
+  { skip: !executablePath },
+  async (t) => {
+    assert.ok(existsSync('dist/index.html'), 'Run npm run build first');
+    const server = makeApp({}, { admins: new Map() }).listen(0, '127.0.0.1');
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const browser = await chromium.launch({ executablePath });
+    t.after(() => browser.close());
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      locale: 'en-US',
+      timezoneId: 'Asia/Tokyo',
+    });
+    const errors = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    const id = '00000000-0000-4000-8000-000000000001';
+    const c = {
+      id,
+      name: 'Fixture Vale',
+      shortName: 'FV',
+      system: 'Test system',
+      description: 'Synthetic campaign.',
+      status: 'active',
+      startNumber: 0,
+      cast: [
+        {
+          id: 'gm-fixture',
+          isGm: true,
+          retired: false,
+          discordName: 'fixture-gm',
+          realName: 'Fixture GM',
+          characterName: 'GM',
+          companions: [],
+        },
+      ],
+    };
+    let row = {
+      id: 'fixture-slot',
+      number: 0,
+      startsAt: '2090-01-02T10:00:00.000Z',
+      duration: 90,
+      canEditSlot: true,
+      canSkip: true,
+      content: { title: 'The Crossing', teaser: 'Roll initiative.' },
+    };
+    let edited = false;
+    await page.route('**/*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== base) return route.abort();
+      if (!url.pathname.startsWith('/api/ui/')) return route.continue();
+      let json;
+      if (url.pathname === '/api/ui/me')
+        json = {
+          id: 'fixture',
+          admin: false,
+          timezone: 'Asia/Tokyo',
+          csrf: 'fixture-csrf',
+          handle: 'fixture-gm',
+        };
+      if (url.pathname === '/api/ui/campaigns') json = [{ ...c, gm: 'fixture-gm', next: row }];
+      if (url.pathname === `/api/ui/campaigns/${id}`) json = { ...c, latest: null, next: [row] };
+      if (url.pathname === `/api/ui/campaigns/${id}/slots/${row.id}`) {
+        assert.equal(route.request().headers()['x-csrf-token'], 'fixture-csrf');
+        const data = route.request().postDataJSON();
+        assert.deepEqual(data, { startsAt: '2090-01-02T11:15:00.000Z', duration: 105 });
+        row = { ...row, ...data };
+        edited = true;
+        json = { ok: true };
+      }
+      await route.fulfill({
+        status: json ? 200 : 404,
+        json: json || { error: 'Unexpected fixture request' },
+      });
+    });
+    await page.goto(base);
+    await page
+      .getByRole('heading', { name: 'Your campaigns' })
+      .waitFor({ timeout: 4000 })
+      .catch(async (err) => {
+        throw new Error(`${err.message}\n${errors.join('\n')}\n${await page.locator('body').innerText()}`);
+      });
+    await page.getByRole('link', { name: /Fixture Vale/ }).click();
+    await page.getByRole('heading', { name: 'The Crossing' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Configure' }).count(), 0);
+    await page.getByText('Edit time or duration', { exact: true }).click();
+    const time = page.getByLabel('Time · Asia/Tokyo', { exact: true });
+    assert.equal(await time.inputValue(), '19:00');
+    await time.fill('20:15');
+    await page.getByLabel('Duration (minutes)', { exact: true }).first().fill('105');
+    await page.getByRole('article').getByRole('button', { name: 'Save', exact: true }).last().click();
+    await page.getByText(/105 min/).waitFor();
+    assert.equal(edited, true);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole('button', { name: 'Cast', exact: true }).click();
+    await page.getByRole('heading', { name: 'Cast & companions' }).waitFor();
+    assert.equal(await page.getByText('@fixture-gm · GM', { exact: true }).count(), 1);
+    await page.unrouteAll();
+    await page.goto(base);
+    const signIn = page.getByRole('link', { name: 'Sign in with Discord' });
+    await signIn.waitFor();
+    assert.equal(await signIn.getAttribute('href'), '/auth/login?tz=Asia%2FTokyo');
+    assert.deepEqual(errors, []);
+  },
+);

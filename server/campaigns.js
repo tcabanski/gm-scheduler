@@ -1,0 +1,462 @@
+import { z } from 'zod';
+import * as v from './input.js';
+import { assertSkippable, horizon, localDate, locked, reconcile, renumber } from './schedule.js';
+
+export const fail = (status, message) => {
+  throw new v.HttpError(status, message);
+};
+export const audit = (tx, campaign, actor, action, detail = {}) =>
+  tx.audit.create({ data: { campaignId: campaign.id, actor, action, detail } });
+export const adminOnly = (req, res, next) => {
+  if (!req.admin) fail(403, 'Superadmin access required');
+  next();
+};
+const access = (req, campaign) => req.admin || campaign.gmId === req.actor;
+export function campaignTx(db, id, authorize, work) {
+  return db.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id = ${id} FOR UPDATE`;
+      const campaign = await tx.campaign.findUnique({ where: { id } });
+      if (!campaign || !authorize(campaign)) fail(404, 'Campaign not found');
+      return work(tx, campaign, new Date());
+    },
+    { timeout: 20000 },
+  );
+}
+export const slotView = ({ id, date, startsAt, duration, skipped, extra, sessionZero, number, content }) => ({
+  id,
+  date,
+  startsAt,
+  duration,
+  skipped,
+  extra,
+  sessionZero,
+  number,
+  content,
+});
+export const slotOrder = [{ startsAt: 'asc' }, { date: 'asc' }];
+const slotInclude = { content: true };
+const castOrder = [{ retired: 'asc' }, { isGm: 'desc' }, { discordName: 'asc' }];
+const createSchema = z.strictObject({ ...v.metadata, startNumber: v.startNumber.default(0), rule: v.rule });
+const updateSchema = z.strictObject({ ...v.metadata, status: v.status });
+const pageSchema = z.object({
+  offset: z.coerce.number().int().min(0).max(100000).default(0),
+  limit: z.coerce.number().int().min(1).max(100).default(24),
+});
+const gmData = (discordId, discordName) => ({
+  discordId,
+  discordName,
+  realName: discordName,
+  characterName: 'GM',
+  companions: [],
+  isGm: true,
+});
+async function checkRule(tx, campaign, rule, now, active) {
+  if (active && rule.effective <= localDate(now, rule.timezone))
+    fail(409, 'An effective date must be a future local date');
+  if (
+    rule.firstDate > horizon(now, rule.timezone) ||
+    (active && rule.effective > horizon(now, rule.timezone))
+  )
+    fail(400, 'Rule must start within the rolling twelve-month window');
+  // ponytail: bound initial historical imports to keep campaign transactions small.
+  if (!active && rule.firstDate < horizon(now, rule.timezone, -12))
+    fail(400, 'Initial rule cannot start more than twelve months in the past');
+  if (active) {
+    const next = await tx.rule.findFirst({
+      where: { campaignId: campaign.id, effective: { gt: rule.effective } },
+      orderBy: { effective: 'asc' },
+    });
+    const affected = await tx.slot.findMany({
+      where: {
+        campaignId: campaign.id,
+        date: { gte: rule.effective, lt: next?.effective },
+        extra: false,
+        cancelled: false,
+      },
+    });
+    if (affected.some((s) => s.startsAt <= now || locked(s)))
+      fail(409, 'Rule would touch started or processed history');
+  }
+}
+
+export function campaignRoutes(router, db) {
+  const route = (method, path, handler) =>
+    router[method](`/campaigns/:id${path}`, async (req, res) => {
+      res.json(
+        await campaignTx(
+          db,
+          v.parse(v.uuid, req.params.id),
+          (c) => access(req, c),
+          (tx, c, now) => handler(req, tx, c, now),
+        ),
+      );
+    });
+  const editable = (c) => {
+    if (c.status === 'ended') fail(409, 'Campaign is archived');
+  };
+  const requireAdmin = (req) => {
+    if (!req.admin) fail(403, 'Superadmin access required');
+  };
+  const getSlot = async (req, tx, c) => {
+    const slot = await tx.slot.findFirst({
+      where: { id: v.parse(v.uuid, req.params.slot), campaignId: c.id, cancelled: false },
+    });
+    if (!slot) fail(404, 'Session not found');
+    return slot;
+  };
+  router.get('/campaigns', async (req, res) => {
+    const now = new Date();
+    const campaigns = await db.campaign.findMany({
+      where: req.admin ? {} : { gmId: req.actor },
+      orderBy: { name: 'asc' },
+      select: {
+        id: true,
+        name: true,
+        shortName: true,
+        system: true,
+        description: true,
+        status: true,
+        cast: { where: { isGm: true, retired: false }, select: { discordName: true } },
+        slots: {
+          where: { startsAt: { gt: now }, skipped: false, cancelled: false },
+          orderBy: slotOrder,
+          take: 1,
+          include: slotInclude,
+        },
+      },
+    });
+    res.json(
+      campaigns.map(({ cast, slots, ...c }) => ({
+        ...c,
+        gm: cast[0]?.discordName,
+        next: slots[0] && slotView(slots[0]),
+      })),
+    );
+  });
+  router.post('/campaigns', adminOnly, async (req, res) => {
+    const { rule, gmName, ...data } = v.parse(createSchema, req.body);
+    const id = await db.$transaction(
+      async (tx) => {
+        const handle = (await tx.account.findUnique({ where: { id: data.gmId } }))?.handle ?? gmName;
+        const c = await tx.campaign.create({
+          data: {
+            ...data,
+            settings: v.settings.parse({}),
+            cast: { create: gmData(data.gmId, handle) },
+            rules: { create: rule },
+          },
+        });
+        const now = new Date();
+        await checkRule(tx, c, rule, now, false);
+        await reconcile(tx, c, now);
+        await audit(tx, c, req.actor, 'campaign.created', { ...data, gmName: handle, rule });
+        return c.id;
+      },
+      { timeout: 20000 },
+    );
+    res.status(201).json({ id });
+  });
+  route('get', '', async (req, tx, c, now) => {
+    if (c.status !== 'ended') await reconcile(tx, c, now);
+    const where = { campaignId: c.id, cancelled: false };
+    const latest = await tx.slot.findFirst({
+      where: { ...where, startsAt: { lte: now } },
+      orderBy: [{ startsAt: 'desc' }, { date: 'desc' }],
+      include: slotInclude,
+    });
+    const next = await tx.slot.findMany({
+      where: { ...where, startsAt: { gt: now }, skipped: false },
+      orderBy: slotOrder,
+      take: 4,
+      include: slotInclude,
+    });
+    const cast = await tx.castMember.findMany({ where: { campaignId: c.id }, orderBy: castOrder });
+    const { settings, gmId, ...safe } = c;
+    const view = (row) => ({
+      ...slotView(row),
+      canEditSlot: c.status !== 'ended' && row.startsAt > now && !locked(row),
+      canSkip: c.status !== 'ended' && !locked(row),
+    });
+    return {
+      ...safe,
+      cast,
+      latest: latest && view(latest),
+      next: next.map(view),
+      ...(req.admin
+        ? {
+            settings,
+            gmId,
+            rules: await tx.rule.findMany({ where: { campaignId: c.id }, orderBy: { effective: 'desc' } }),
+          }
+        : {}),
+    };
+  });
+  route('patch', '', async (req, tx, c, now) => {
+    requireAdmin(req);
+    const { gmName, ...data } = v.parse(updateSchema, req.body);
+    if (c.status !== 'setup' && data.status === 'setup')
+      fail(409, 'A launched campaign cannot return to setup');
+    if (c.status === 'ended' && data.status !== 'ended') fail(409, 'An archived campaign cannot be reopened');
+    const handle = (await tx.account.findUnique({ where: { id: data.gmId } }))?.handle ?? gmName;
+    if (data.gmId !== c.gmId) {
+      await tx.castMember.updateMany({
+        where: { campaignId: c.id, isGm: true, retired: false },
+        data: { retired: true },
+      });
+      await tx.castMember.create({ data: { campaignId: c.id, ...gmData(data.gmId, handle) } });
+    } else
+      await tx.castMember.updateMany({
+        where: { campaignId: c.id, isGm: true, retired: false },
+        data: { discordName: handle },
+      });
+    const updated = await tx.campaign.update({ where: { id: c.id }, data });
+    if (updated.status !== 'ended') await reconcile(tx, updated, now);
+    await audit(tx, c, req.actor, 'campaign.updated', { ...data, gmName: handle });
+    return { ok: true };
+  });
+  route('put', '/rule', async (req, tx, c, now) => {
+    requireAdmin(req);
+    editable(c);
+    const rule = v.parse(v.rule, req.body);
+    const initial =
+      c.status === 'setup' &&
+      !(await tx.slot.count({ where: { campaignId: c.id, startsAt: { lte: now }, cancelled: false } }));
+    await checkRule(tx, c, rule, now, !initial);
+    if (initial) await tx.rule.deleteMany({ where: { campaignId: c.id } });
+    await tx.rule.upsert({
+      where: { campaignId_effective: { campaignId: c.id, effective: rule.effective } },
+      create: { ...rule, campaignId: c.id },
+      update: rule,
+    });
+    await reconcile(tx, c, now, { revise: true });
+    await audit(tx, c, req.actor, 'rule.saved', rule);
+    return { ok: true };
+  });
+  route('put', '/settings', async (req, tx, c) => {
+    requireAdmin(req);
+    const settings = v.parse(v.settings, req.body);
+    await tx.campaign.update({ where: { id: c.id }, data: { settings } });
+    // No integration configuration in the GM-visible audit stream.
+    await audit(tx, c, req.actor, 'settings.saved');
+    return { ok: true };
+  });
+  route('post', '/cast', async (req, tx, c) => {
+    editable(c);
+    const data = v.parse(v.cast, req.body);
+    const row = await tx.castMember.create({
+      data: { ...data, realName: data.realName || data.discordName, campaignId: c.id },
+    });
+    await audit(tx, c, req.actor, 'cast.added', { id: row.id, name: row.discordName });
+    return row;
+  });
+  route('patch', '/cast/:member', async (req, tx, c) => {
+    editable(c);
+    const member = await tx.castMember.findFirst({
+      where: { id: v.parse(v.uuid, req.params.member), campaignId: c.id },
+    });
+    if (!member) fail(404, 'Cast member not found');
+    let data;
+    if (member.isGm) {
+      if (member.retired) fail(409, 'Retired GM is historical');
+      const { realName } = v.parse(
+        z.strictObject({ realName: v.name(120), characterName: z.literal(member.characterName).optional() }),
+        req.body,
+      );
+      data = { realName };
+    } else {
+      data = v.parse(v.cast.extend({ retired: z.boolean() }), req.body);
+      data.realName ||= data.discordName;
+    }
+    const row = await tx.castMember.update({ where: { id: member.id }, data });
+    await audit(tx, c, req.actor, 'cast.updated', {
+      id: row.id,
+      name: row.discordName,
+      retired: row.retired,
+    });
+    return row;
+  });
+  route('get', '/slots', async (req, tx, c, now) => {
+    const { offset, limit } = v.parse(pageSchema, req.query);
+    const type = v.parse(z.enum(['upcoming', 'started', 'skipped']).default('upcoming'), req.query.type);
+    if (c.status !== 'ended') await reconcile(tx, c, now);
+    const where = { campaignId: c.id, cancelled: false };
+    const slots = await tx.slot.findMany({
+      where: {
+        ...where,
+        ...(type === 'skipped'
+          ? { skipped: true }
+          : type === 'started'
+            ? { skipped: false, startsAt: { lte: now } }
+            : { skipped: false, startsAt: { gt: now } }),
+      },
+      orderBy: type === 'upcoming' ? slotOrder : [{ startsAt: 'desc' }, { date: 'desc' }],
+      skip: offset,
+      take: limit + 1,
+      include: slotInclude,
+    });
+    const latest = await tx.slot.findFirst({
+      where: { ...where, startsAt: { lte: now } },
+      orderBy: [{ startsAt: 'desc' }, { date: 'desc' }],
+    });
+    return {
+      rows: slots
+        .slice(0, limit)
+        .map((s) => ({
+          ...slotView(s),
+          canEditSlot: c.status !== 'ended' && s.startsAt > now && !locked(s),
+          canSkip: c.status !== 'ended' && !locked(s) && (s.startsAt > now || s.id === latest?.id),
+        })),
+      more: slots.length > limit,
+    };
+  });
+  route('post', '/slots', async (req, tx, c, now) => {
+    editable(c);
+    const { startsAt, duration, sessionZero } = v.parse(
+      z.strictObject({ startsAt: v.instant, duration: v.duration, sessionZero: z.boolean().default(false) }),
+      req.body,
+    );
+    if (
+      sessionZero &&
+      (c.startNumber !== 1 || (await tx.slot.count({ where: { campaignId: c.id, sessionZero: true } })))
+    )
+      fail(409, 'An extra Session 0 is available once for campaigns starting at Session 1');
+    if (startsAt <= now) fail(409, 'Extra slots must be in the future');
+    const rules = await tx.rule.findMany({ where: { campaignId: c.id }, orderBy: { effective: 'desc' } });
+    const rule = rules.find((r) => localDate(startsAt, r.timezone) >= r.effective) ?? rules.at(-1);
+    const date = v.parse(v.date, localDate(startsAt, rule.timezone));
+    if (date > horizon(now, rule.timezone)) fail(400, 'Extra date must be within twelve months');
+    await reconcile(tx, c, now);
+    const existing = await tx.slot.findUnique({ where: { campaignId_date: { campaignId: c.id, date } } });
+    if (existing && (!existing.cancelled || existing.startsAt <= now || locked(existing)))
+      fail(409, 'That campaign date already has a slot');
+    if (await tx.slot.count({ where: { campaignId: c.id, startsAt, cancelled: false } }))
+      fail(409, 'That instant already has a slot');
+    const data = {
+      startsAt,
+      duration,
+      date,
+      timezone: rule.timezone,
+      extra: true,
+      sessionZero,
+      cancelled: false,
+      skipped: false,
+      timeOverride: startsAt,
+      durationOverride: duration,
+    };
+    const row = existing
+      ? await tx.slot.update({ where: { id: existing.id }, data })
+      : await tx.slot.create({ data: { ...data, campaignId: c.id } });
+    await renumber(tx, c, now);
+    await audit(tx, c, req.actor, 'slot.added', {
+      id: row.id,
+      date,
+      startsAt: startsAt.toISOString(),
+      duration,
+    });
+    return { id: row.id };
+  });
+  route('patch', '/slots/:slot', async (req, tx, c, now) => {
+    editable(c);
+    const slot = await getSlot(req, tx, c);
+    if (slot.startsAt <= now || locked(slot))
+      fail(409, 'Only unprocessed future times or durations can change');
+    const patch = v.parse(
+      z
+        .strictObject({ startsAt: v.instant.optional(), duration: v.duration.optional() })
+        .refine((p) => Object.keys(p).length),
+      req.body,
+    );
+    const timezone = req.session.account.timezone;
+    if (
+      patch.startsAt &&
+      (patch.startsAt <= now ||
+        localDate(patch.startsAt, timezone) !== localDate(slot.startsAt, timezone) ||
+        localDate(patch.startsAt, slot.timezone) !== localDate(slot.startsAt, slot.timezone))
+    )
+      fail(409, 'The date must remain unchanged in both display and campaign zones');
+    await tx.slot.update({
+      where: { id: slot.id },
+      data: {
+        ...patch,
+        ...(patch.startsAt ? { timeOverride: patch.startsAt } : {}),
+        ...(patch.duration ? { durationOverride: patch.duration } : {}),
+      },
+    });
+    await renumber(tx, c, now);
+    await audit(tx, c, req.actor, 'slot.updated', {
+      id: slot.id,
+      ...(patch.duration ? { previousDuration: slot.duration, duration: patch.duration } : {}),
+      ...(patch.startsAt
+        ? { previousStartsAt: slot.startsAt.toISOString(), startsAt: patch.startsAt.toISOString() }
+        : {}),
+    });
+    return { ok: true };
+  });
+  route('put', '/slots/:slot/skip', async (req, tx, c, now) => {
+    editable(c);
+    const slot = await getSlot(req, tx, c);
+    const { skipped } = v.parse(z.strictObject({ skipped: z.boolean() }), req.body);
+    const slots = await tx.slot.findMany({ where: { campaignId: c.id } });
+    assertSkippable(slots, slot, now);
+    if (slot.skipped !== skipped) {
+      await tx.slot.update({ where: { id: slot.id }, data: { skipped } });
+      await renumber(tx, c, now, slot.id);
+      await audit(tx, c, req.actor, skipped ? 'slot.skipped' : 'slot.restored', {
+        id: slot.id,
+        date: slot.date,
+        number: slot.number,
+      });
+    }
+    return { ok: true };
+  });
+  route('patch', '/content/:number', async (req, tx, c) => {
+    editable(c);
+    const number = Number(v.parse(z.string().regex(/^(0|[1-9]\d{0,9})$/), req.params.number));
+    if (number > 2147483647) fail(400, 'Session number is out of range');
+    const data = v.parse(v.content, req.body);
+    const row = await tx.content.findUnique({
+      where: { campaignId_number: { campaignId: c.id, number } },
+      include: { slot: { select: { processStatus: true } } },
+    });
+    if (!row) fail(404, 'Content not found');
+    if (row.slot?.processStatus === 'processing') fail(409, 'This session’s content is temporarily locked');
+    await tx.content.update({
+      where: { campaignId_number: { campaignId: c.id, number } },
+      data: {
+        ...data,
+        titleManual: data.title === undefined ? undefined : true,
+        teaserManual: data.teaser === undefined ? undefined : true,
+      },
+    });
+    await audit(tx, c, req.actor, 'content.edited', {
+      number,
+      before: Object.fromEntries(Object.keys(data).map((key) => [key, row[key]])),
+      after: data,
+    });
+    return { ok: true };
+  });
+  route('get', '/audit', async (req, tx, c) => {
+    const { offset, limit } = v.parse(pageSchema, req.query);
+    const rows = await tx.audit.findMany({
+      where: {
+        campaignId: c.id,
+        ...(req.admin
+          ? {}
+          : {
+              NOT: {
+                OR: [
+                  { action: { in: ['settings.saved', 'content.automated'] } },
+                  { action: { startsWith: 'processing.' } },
+                  { actor: { startsWith: 'key:' } },
+                ],
+              },
+            }),
+      },
+      orderBy: [{ at: 'desc' }, { id: 'desc' }],
+      skip: offset,
+      take: limit + 1,
+    });
+    return { rows: rows.slice(0, limit), more: rows.length > limit };
+  });
+}

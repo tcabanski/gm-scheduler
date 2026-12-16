@@ -1,0 +1,331 @@
+openapi: 3.1.0
+info:
+  title: GM Scheduler external API
+  version: 1.0.0
+servers:
+  - url: /api/v1
+security:
+  - bearerKey: []
+paths:
+  /campaigns:
+    get:
+      operationId: listWorkflowCampaigns
+      x-required-scope: workflow:read
+      summary: Discover all campaigns including inactive tables
+      responses:
+        '200':
+          description: Campaign identities for the workflow client
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, name, status]
+                  properties:
+                    id: {$ref: '#/components/schemas/Uuid'}
+                    name: {type: string}
+                    status: {type: string, enum: [setup, active, paused, ended]}
+        default: {$ref: '#/components/responses/Error'}
+  /schedule:
+    get:
+      operationId: listPublicCampaigns
+      x-required-scope: schedule:read
+      summary: List active campaigns and scheduling channel routing
+      responses:
+        '200':
+          description: Active campaigns; no roster or processing data
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/PublicCampaign'}}
+        default: {$ref: '#/components/responses/Error'}
+  /campaigns/{id}/schedule:
+    parameters: [{$ref: '#/components/parameters/Campaign'}]
+    get:
+      operationId: readPublicSchedule
+      x-required-scope: schedule:read
+      summary: Read upcoming non-skipped sessions for an active campaign
+      responses:
+        '200':
+          description: Public schedule
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PublicCampaign'
+                  - type: object
+                    required: [sessions]
+                    properties:
+                      sessions:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, number, startsAt, duration, title, teaser]
+                          properties:
+                            id: {$ref: '#/components/schemas/Uuid'}
+                            number: {type: integer, minimum: 0}
+                            startsAt: {$ref: '#/components/schemas/Instant'}
+                            duration: {type: integer, minimum: 1, maximum: 1440, description: Minutes}
+                            title: {type: string}
+                            teaser: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /campaigns/{id}/workflow:
+    parameters: [{$ref: '#/components/parameters/Campaign'}]
+    get:
+      operationId: readWorkflow
+      x-required-scope: workflow:read
+      summary: Read integration settings and full cast including retained retirees
+      responses:
+        '200':
+          description: Privileged workflow data; may include personal data
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PublicCampaign'
+                  - type: object
+                    required: [settings, cast]
+                    properties:
+                      description: {type: string}
+                      startNumber: {type: integer, minimum: 0}
+                      rules:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            effective: {type: string, format: date}
+                            firstDate: {type: string, format: date}
+                            localTime: {type: string, description: 'Campaign wall clock HH:mm'}
+                            timezone: {type: string}
+                            honorsDst: {type: boolean}
+                            duration: {type: integer, minimum: 1}
+                            pattern: {type: string, enum: [weekly, biweekly, monthly, manual]}
+                            ordinal: {type: [integer, 'null']}
+                      settings: {$ref: '#/components/schemas/Settings'}
+                      cast: {type: array, items: {$ref: '#/components/schemas/Cast'}}
+        default: {$ref: '#/components/responses/Error'}
+  /campaigns/{id}/sessions:
+    parameters: [{$ref: '#/components/parameters/Campaign'}]
+    get:
+      operationId: listSessions
+      x-required-scope: workflow:read
+      summary: Read visible slots including skipped slots, newest first
+      parameters:
+        - in: query
+          name: offset
+          schema: {type: integer, minimum: 0, maximum: 100000, default: 0}
+      responses:
+        '200':
+          description: Up to 100 slots; increment offset by 100 while more is true
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rows, more]
+                properties:
+                  rows: {type: array, items: {$ref: '#/components/schemas/Slot'}}
+                  more: {type: boolean}
+        default: {$ref: '#/components/responses/Error'}
+  /campaigns/{id}/sessions/{slot}/processing/start:
+    parameters: [{$ref: '#/components/parameters/Campaign'}, {$ref: '#/components/parameters/Slot'}]
+    post:
+      operationId: startProcessing
+      x-required-scope: processing:write
+      summary: Claim the first attempt for a numbered, started session
+      description: Requires an active campaign with processing enabled and a pending session. Failures require an admin retry.
+      responses:
+        '200': {$ref: '#/components/responses/Processing'}
+        default: {$ref: '#/components/responses/Error'}
+  /campaigns/{id}/sessions/{slot}/processing/result:
+    parameters: [{$ref: '#/components/parameters/Campaign'}, {$ref: '#/components/parameters/Slot'}]
+    put:
+      operationId: reportProcessingResult
+      x-required-scope: processing:write
+      summary: Complete the matching in-progress attempt
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attempt, status]
+              properties:
+                attempt: {type: integer, minimum: 1}
+                status: {type: string, enum: [succeeded, failed]}
+                reason: {type: string, maxLength: 1000}
+                lastError: {type: string, maxLength: 4000}
+              description: A failure needs nonblank reason or lastError. Do not send secrets. Success cannot include a nonblank error.
+      responses:
+        '200': {$ref: '#/components/responses/Processing'}
+        default: {$ref: '#/components/responses/Error'}
+  /processing/retries/claim:
+    post:
+      operationId: claimRetry
+      x-required-scope: processing:write
+      summary: Consume one admin retry request and start its next attempt
+      responses:
+        '200': {$ref: '#/components/responses/Processing'}
+        '204': {description: No eligible unclaimed request}
+        default: {$ref: '#/components/responses/Error'}
+  /campaigns/{id}/next-content:
+    parameters: [{$ref: '#/components/parameters/Campaign'}]
+    patch:
+      operationId: updateNextContent
+      x-required-scope: content:write
+      summary: Update the next upcoming session, subject to per-field switches and manual edits
+      description: A stale slot or number returns 409. A successful no-op returns an empty updated array.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [slotId, number]
+              anyOf: [{required: [title]}, {required: [teaser]}]
+              properties:
+                slotId: {$ref: '#/components/schemas/Uuid'}
+                number: {type: integer, minimum: 0}
+                title: {type: string, maxLength: 160}
+                teaser: {type: string, maxLength: 4000}
+      responses:
+        '200':
+          description: Fields written
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [number, updated]
+                properties:
+                  number: {type: integer, minimum: 0}
+                  updated: {type: array, items: {type: string, enum: [title, teaser]}}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    bearerKey: {type: http, scheme: bearer, description: 'Scoped opaque key issued by a superadmin. Send Authorization: Bearer gms_…'}
+  parameters:
+    Campaign: {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/Uuid'}}
+    Slot: {name: slot, in: path, required: true, schema: {$ref: '#/components/schemas/Uuid'}}
+  responses:
+    Error:
+      description: '400 validation, 401 missing/revoked key, 403 missing scope, 404 unavailable resource, 409 conflict, 413 payload too large, 429 rate limit, or 500 server error'
+      content:
+        application/json:
+          schema: {type: object, required: [error], properties: {error: {type: string}}}
+    Processing:
+      description: Processing attempt state
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Processing'}
+  schemas:
+    Uuid: {type: string, format: uuid}
+    Instant: {type: string, format: date-time, pattern: 'Z$', description: UTC ISO 8601}
+    NullableInstant:
+      anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]
+    DiscordId: {type: string, pattern: '^[0-9]{17,20}$'}
+    OptionalDiscordId: {type: string, pattern: '^([0-9]{17,20})?$'}
+    PublicCampaign:
+      type: object
+      required: [id, name, shortName, system, status, routing]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        name: {type: string}
+        shortName: {type: string}
+        system: {type: string}
+        status: {type: string, enum: [setup, active, paused, ended]}
+        routing:
+          type: object
+          required: [guildId, schedulingChannelId]
+          properties:
+            guildId: {$ref: '#/components/schemas/OptionalDiscordId'}
+            schedulingChannelId: {$ref: '#/components/schemas/OptionalDiscordId'}
+    Settings:
+      type: object
+      required: [mode, updateNextTitle, updateNextTeaser, foundryPosting, prepDelivery, notesDelivery, titlePrefix, fixedTeaser, obsidianFolder, driveFolder, foundryServer, foundryWorld, guildId, schedulingChannelId, notesChannelId, recordingChannelId]
+      properties:
+        mode: {type: string, enum: ['off', full, recording-cleanup-only]}
+        updateNextTitle: {type: boolean}
+        updateNextTeaser: {type: boolean}
+        foundryPosting: {type: boolean}
+        prepDelivery: {type: boolean}
+        notesDelivery: {type: boolean}
+        titlePrefix: {type: string}
+        fixedTeaser: {type: string}
+        obsidianFolder: {type: string}
+        driveFolder: {type: string}
+        foundryServer: {type: string}
+        foundryWorld: {type: string}
+        guildId: {$ref: '#/components/schemas/OptionalDiscordId'}
+        schedulingChannelId: {$ref: '#/components/schemas/OptionalDiscordId'}
+        notesChannelId: {$ref: '#/components/schemas/OptionalDiscordId'}
+        recordingChannelId: {$ref: '#/components/schemas/OptionalDiscordId'}
+    Cast:
+      type: object
+      required: [id, campaignId, discordId, discordName, realName, characterName, companions, isGm, retired]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        campaignId: {$ref: '#/components/schemas/Uuid'}
+        discordId: {anyOf: [{$ref: '#/components/schemas/DiscordId'}, {type: 'null'}]}
+        discordName: {type: string}
+        realName: {type: string}
+        characterName: {type: string}
+        isGm: {type: boolean}
+        retired: {type: boolean}
+        companions:
+          type: array
+          items:
+            type: object
+            required: [type, name]
+            properties:
+              type: {type: string, enum: [Familiar, Animal Companion, Eidolon, Other]}
+              name: {type: string}
+    ProcessStatus: {type: string, enum: [pending, processing, succeeded, failed]}
+    Slot:
+      type: object
+      required: [id, date, startsAt, duration, skipped, extra, sessionZero, number, content, processing]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        date: {type: string, format: date, description: Campaign calendar slot key}
+        startsAt: {$ref: '#/components/schemas/Instant'}
+        duration: {type: integer, description: Minutes}
+        skipped: {type: boolean}
+        extra: {type: boolean}
+        sessionZero: {type: boolean}
+        number: {type: [integer, 'null']}
+        content:
+          type: [object, 'null']
+          required: [campaignId, number, title, teaser, titleManual, teaserManual]
+          properties:
+            campaignId: {$ref: '#/components/schemas/Uuid'}
+            number: {type: integer}
+            title: {type: string}
+            teaser: {type: string}
+            titleManual: {type: boolean}
+            teaserManual: {type: boolean}
+        processing:
+          type: object
+          required: [status, attempts]
+          properties:
+            status: {$ref: '#/components/schemas/ProcessStatus'}
+            attempts: {type: integer}
+            reason: {type: [string, 'null']}
+            lastError: {type: [string, 'null']}
+            processUpdatedAt: {$ref: '#/components/schemas/NullableInstant'}
+            retryRequestedAt: {$ref: '#/components/schemas/NullableInstant'}
+            retryClaimedAt: {$ref: '#/components/schemas/NullableInstant'}
+    Processing:
+      type: object
+      required: [id, campaignId, startsAt, number, processStatus, reason, lastError, attempts, processUpdatedAt, retryRequestedAt, retryClaimedAt]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        campaignId: {$ref: '#/components/schemas/Uuid'}
+        startsAt: {$ref: '#/components/schemas/Instant'}
+        number: {type: [integer, 'null']}
+        processStatus: {$ref: '#/components/schemas/ProcessStatus'}
+        reason: {type: [string, 'null']}
+        lastError: {type: [string, 'null']}
+        attempts: {type: integer}
+        processUpdatedAt: {$ref: '#/components/schemas/NullableInstant'}
+        retryRequestedAt: {$ref: '#/components/schemas/NullableInstant'}
+        retryClaimedAt: {$ref: '#/components/schemas/NullableInstant'}
