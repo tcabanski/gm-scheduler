@@ -365,11 +365,19 @@ fieldset {
   align-content: start;
   min-width: 0;
 }
-.field span,
+.field > span,
 .check {
   color: #e8dcea;
   font-size: 0.91rem;
   font-weight: 650;
+}
+.required-marker {
+  color: var(--gold);
+  font-weight: 700;
+}
+.field:not(:has(> :required:enabled:not([readonly]))) .required-marker,
+.scope-fields:not(:has(input:enabled)) .required-marker {
+  display: none;
 }
 input:not([type='checkbox']),
 select,

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { cloneElement, useEffect, useId, useState } from 'react';
 import { Temporal } from '@js-temporal/polyfill';
 
 export const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -128,11 +128,20 @@ export function Form({ onSave, children, label = 'Save', className }) {
     </Task>
   );
 }
+export function RequiredMarker() {
+  return <span className="required-marker" aria-hidden="true"> *</span>;
+}
 export function Field({ label, children, ...props }) {
+  const labelId = useId();
   return (
     <label className="field">
-      <span>{label}</span>
-      {children ?? <input {...props} />}
+      <span>
+        <span id={labelId}>{label}</span><RequiredMarker />
+      </span>
+      {/* Reference only the label text so exact label lookups exclude the marker. */}
+      {children
+        ? cloneElement(children, { 'aria-labelledby': labelId })
+        : <input {...props} aria-labelledby={labelId} />}
     </label>
   );
 }

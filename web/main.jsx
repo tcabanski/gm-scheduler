@@ -8,6 +8,7 @@ import {
   Form,
   PageNav,
   request,
+  RequiredMarker,
   State,
   Task,
   useLoad,
@@ -126,14 +127,17 @@ function Keys({ api, me }) {
             }}
           >
             <Field label="Label" name="label" required maxLength={100} />
-            <div className="fields">
-              {scopes.map((scope) => (
-                <label key={scope} className="check">
-                  <input type="checkbox" name="scope" value={scope} />
-                  {scope}
-                </label>
-              ))}
-            </div>
+            <fieldset className="scope-fields">
+              <legend>Scopes<RequiredMarker /> (select at least one)</legend>
+              <div className="fields">
+                {scopes.map((scope) => (
+                  <label key={scope} className="check">
+                    <input type="checkbox" name="scope" value={scope} />
+                    {scope}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
           </Form>
         </section>
         <State state={state}>

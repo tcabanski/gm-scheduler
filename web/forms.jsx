@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Badge, Check, Field, Form, hasClockTransition, Task, today, zones } from './common.jsx';
+import { Badge, Check, Field, Form, hasClockTransition, RequiredMarker, Task, today, zones } from './common.jsx';
 
 const metadata = [
   ['name', 'Campaign name', 120],
@@ -80,7 +80,7 @@ function RuleFields({ rule, creating }) {
         defaultValue={rule?.duration ?? 180}
       />
       <Field label="Repeats">
-        <select name="pattern" value={pattern} onChange={(e) => setPattern(e.target.value)}>
+        <select name="pattern" required value={pattern} onChange={(e) => setPattern(e.target.value)}>
           {['weekly', 'biweekly', 'monthly', 'manual'].map((v) => (
             <option key={v}>{v}</option>
           ))}
@@ -88,7 +88,7 @@ function RuleFields({ rule, creating }) {
       </Field>
       <div hidden={pattern !== 'monthly'}>
         <Field label="Weekday in month">
-          <select name="ordinal" disabled={pattern !== 'monthly'} defaultValue={rule?.ordinal ?? 1}>
+          <select name="ordinal" required={pattern === 'monthly'} disabled={pattern !== 'monthly'} defaultValue={rule?.ordinal ?? 1}>
             {['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Last'].map((v, i) => (
               <option key={v} value={i === 5 ? -1 : i + 1}>
                 {v}
@@ -180,6 +180,7 @@ export function CampaignForm({ campaign, save, api, bot }) {
         setRevise(false);
       }}
     >
+      <small className="quiet"><RequiredMarker /> Required</small>
       <Section title="Campaign information" open>
         <div className="fields">
           {metadata.map(([key, label, maxLength]) => (
@@ -400,7 +401,7 @@ export function CastForm({ row, save }) {
           {companions.map((c) => (
             <div className="companion" key={c.key}>
               <Field label="Companion type">
-                <select value={c.type} onChange={(e) => update(c.key, { type: e.target.value })}>
+                <select required value={c.type} onChange={(e) => update(c.key, { type: e.target.value })}>
                   {types.map((type) => (
                     <option key={type}>{type}</option>
                   ))}

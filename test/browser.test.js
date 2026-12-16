@@ -112,6 +112,8 @@ test(
     assert.equal(await auditTab.count(), 0);
     await page.getByText('Edit time or duration', { exact: true }).click();
     const time = page.getByLabel('Time · Asia/Tokyo', { exact: true });
+    const marker = (field) => field.locator('..').locator('.required-marker');
+    assert.equal(await marker(time).isVisible(), true);
     assert.equal(await time.inputValue(), '19:00');
     await time.fill('20:15');
     await page.getByLabel('Duration (minutes)', { exact: true }).first().fill('105');
@@ -123,12 +125,37 @@ test(
     await page.getByRole('button', { name: 'Cast', exact: true }).click();
     await page.getByRole('heading', { name: 'Cast & companions' }).waitFor();
     assert.equal(await page.getByText('@fixture-gm · GM', { exact: true }).count(), 1);
+    await page.getByText('Edit GM details', { exact: true }).click();
+    const gmForm = page.locator('details').filter({ has: page.getByText('Edit GM details', { exact: true }) });
+    assert.equal(await marker(gmForm.getByLabel('Real name', { exact: true })).isVisible(), true);
+    assert.equal(await marker(gmForm.getByLabel('Character name', { exact: true })).isVisible(), false);
+    await page.getByText('Add a player', { exact: true }).click();
+    const playerForm = page.locator('details.panel').filter({ has: page.getByText('Add a player', { exact: true }) });
+    assert.equal(await marker(playerForm.getByLabel('Real name', { exact: true })).isVisible(), false);
 
     admin = true;
     accountId = '123456789012345679';
     await page.goto(base);
     await page.getByText('Create a campaign', { exact: true }).click();
     const prefix = page.getByLabel('Title prefix', { exact: true });
+    assert.equal(await marker(prefix).isVisible(), false);
+    const repeats = page.getByLabel('Repeats', { exact: true });
+    const ordinal = page.getByLabel('Weekday in month', { exact: true });
+    assert.equal(await marker(repeats).isVisible(), true);
+    assert.equal(await marker(ordinal).isVisible(), false);
+    await repeats.selectOption('monthly');
+    assert.equal(await marker(ordinal).isVisible(), true);
+    await repeats.selectOption('weekly');
+
+    await page.getByText('RPG processing', { exact: true }).click();
+    const modeField = page.getByLabel('Processing mode', { exact: true });
+    const folder = page.getByLabel('Obsidian campaign folder', { exact: true });
+    assert.equal(await marker(modeField).isVisible(), false);
+    assert.equal(await marker(folder).isVisible(), false);
+    await modeField.selectOption('full');
+    assert.equal(await marker(folder).isVisible(), true);
+    await modeField.selectOption('off');
+    assert.equal(await marker(folder).isVisible(), false);
     assert.equal(await prefix.inputValue(), '');
     assert.equal(await page.locator('details').filter({ has: page.getByText('Campaign information', { exact: true }) }).getByLabel('Title prefix').count(), 1);
     assert.equal(await page.getByLabel('Starting time').inputValue(), '18:00');
@@ -182,6 +209,10 @@ test(
     await auditTab.click();
     await page.getByText('Campaign created', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Configure', exact: true }).click();
+    await page.getByText('Scheduling', { exact: true }).click();
+    const startNumber = page.getByLabel('Starting session number', { exact: true });
+    assert.equal(await startNumber.isDisabled(), true);
+    assert.equal(await marker(startNumber).isVisible(), false);
     assert.equal(await prefix.inputValue(), 'Act I:');
     await prefix.fill('Act II:');
     const [edit] = await Promise.all([
