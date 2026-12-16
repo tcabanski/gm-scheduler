@@ -295,7 +295,6 @@ export function campaignRoutes(router, db) {
     const settings = v.parse(v.settings, req.body);
     await checkFolder(tx, settings, c.id);
     await tx.campaign.update({ where: { id: c.id }, data: { settings } });
-    // No integration configuration in the GM-visible audit stream.
     await audit(tx, c, req.actor, 'settings.saved');
     return { ok: true };
   });
@@ -495,22 +494,10 @@ export function campaignRoutes(router, db) {
     return { ok: true };
   });
   route('get', '/audit', async (req, tx, c) => {
+    requireAdmin(req);
     const { offset, limit } = v.parse(pageSchema, req.query);
     const rows = await tx.audit.findMany({
-      where: {
-        campaignId: c.id,
-        ...(req.admin
-          ? {}
-          : {
-              NOT: {
-                OR: [
-                  { action: { in: ['settings.saved', 'content.automated'] } },
-                  { action: { startsWith: 'processing.' } },
-                  { actor: { startsWith: 'key:' } },
-                ],
-              },
-            }),
-      },
+      where: { campaignId: c.id },
       orderBy: [{ at: 'desc' }, { id: 'desc' }],
       skip: offset,
       take: limit + 1,

@@ -111,7 +111,7 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   assert.deepEqual(afterSettings.rules, beforeSettings.rules);
   assert.equal(afterSettings.settings.obsidianFolder, folder);
   await call(c, 409, { as: admin, method: 'PATCH', body: { ...meta, status: 'active', startNumber: 2 } });
-  assert.ok(!JSON.stringify(await call(`${c}/audit`, 200, { as: gm })).includes(folder));
+  await call(`${c}/audit`, 403, { as: gm });
   const keyPath = `${ui}/admin/keys`;
   const issue = (label, scopes) => call(keyPath, 201, { as: admin, method: 'POST', body: { label, scopes } });
   const reader = await issue('schedule fixture', ['schedule:read']);
@@ -154,10 +154,11 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   const error = 'synthetic private processing error';
   await call(`${processPath}/result`, 200, { key: worker.key, method: 'PUT', body: { attempt: 1, status: 'failed', lastError: error } });
   assert.equal((await call(`${ui}/admin/processing`, 200, { as: admin })).rows[0].lastError, error);
-  assert.ok(!(await call(`${c}/audit`, 200, { as: gm })).rows.some(row => row.action.startsWith('processing.')));
   assert.ok(!JSON.stringify(await call(c, 200, { as: gm })).includes(error));
-  const history = await call(`${c}/audit`, 200, { as: gm });
-  assert.ok(history.rows.every(row => !row.action.startsWith('processing.') && !row.actor.startsWith('key:')));
+  const history = await call(`${c}/audit`, 200, { as: admin });
+  assert.ok(history.rows.some(row => row.action === 'processing.result' && row.actor.startsWith('key:')));
+  assert.ok(history.rows.some(row => row.action === 'settings.saved'));
+  assert.ok(history.rows.some(row => row.action === 'content.edited' && row.actor === gm));
   const sessionList = await call(`${api}/sessions`, 200, { key: worker.key });
   assert.equal(sessionList.rows.find(s => s.id === gmView.latest.id).processing.lastError, error);
   const retry = `${ui}/admin/processing/${gmView.latest.id}/retry`;
@@ -269,6 +270,7 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   sessions.restricted = await discordLogin(admin, true, admin);
   assert.deepEqual((await call(`${ui}/campaigns`, 200, { as: 'restricted' })).map(row => row.id), [ownId]);
   await call(c, 404, { as: 'restricted' });
+  await call(`${ui}/campaigns/${ownId}/audit`, 403, { as: 'restricted' });
   await call(`${ui}/admin/processing`, 403, { as: 'restricted' });
   await call(`${ui}/me`, 400, { as: 'restricted', method: 'PATCH', body: { timezone: 'UTC', admin: true } });
   await call(`${ui}/me`, 200, { as: 'restricted', method: 'PATCH', body: { timezone: 'Asia/Tokyo' } });

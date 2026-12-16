@@ -43,6 +43,8 @@ As a superadmin, use **Create campaign** on the dashboard to save campaign detai
 
 To sign in with GM-only permissions, a configured superadmin can open `<APP_ORIGIN>/auth/login?mode=gm` directly and sign in with their own Discord account. This session shows only campaigns assigned to that account (an empty dashboard if none); edits are real. Use separate browser profiles to keep admin and GM-only sessions open at the same time. To return to admin access in the same profile, log out normally and sign in again through the usual Discord sign-in.
 
+The campaign **Audit** tab and API are available only to superadmins signed in without GM-only mode.
+
 The signed-in header shows `v0.1.0`, `v0.1.1`, `v0.1.2`, and so on. The first two numbers come from `package.json`; the last is the build number, starting at 0. Native Vite builds save the counter per checkout in ignored `.build-counter`; Docker builds save it per BuildKit builder cache. Dev uses the saved number (or 0 if none) without advancing it. Refreshes, restarts and cached Docker builds keep the same label. Deleting the native counter or pruning the builder cache resets its sequence. Run native builds one at a time; if interrupted, remove `.build-counter.lock` only after the build has stopped.
 
 ## Scheduling behavior

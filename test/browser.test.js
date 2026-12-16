@@ -61,6 +61,7 @@ test(
     };
     let edited = false;
     let admin = false;
+    let accountId = c.gmId;
     await page.route('**/*', async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== base) return route.abort();
@@ -68,7 +69,7 @@ test(
       let json;
       if (url.pathname === '/api/ui/me')
         json = {
-          id: 'fixture',
+          id: accountId,
           admin,
           timezone: 'Asia/Tokyo',
           csrf: 'fixture-csrf',
@@ -77,6 +78,8 @@ test(
       if (url.pathname === '/api/ui/campaigns')
         json = route.request().method() === 'POST' ? { id } : [{ ...c, gm: 'fixture-gm', next: row }];
       if (url.pathname === `/api/ui/campaigns/${id}`) json = { ...c, latest: null, next: [row] };
+      if (url.pathname === `/api/ui/campaigns/${id}/audit`)
+        json = { rows: [{ id: 'fixture-audit', action: 'campaign.created', actor: accountId, at: row.startsAt, detail: {} }], more: false };
       if (url.pathname === `/api/ui/campaigns/${id}/slots/${row.id}`) {
         assert.equal(route.request().headers()['x-csrf-token'], 'fixture-csrf');
         const data = route.request().postDataJSON();
@@ -105,6 +108,8 @@ test(
     await page.getByRole('heading', { name: 'The Crossing' }).waitFor();
     assert.equal(await buildLabel.innerText(), label);
     assert.equal(await page.getByRole('button', { name: 'Configure' }).count(), 0);
+    const auditTab = page.getByRole('button', { name: 'Audit', exact: true });
+    assert.equal(await auditTab.count(), 0);
     await page.getByText('Edit time or duration', { exact: true }).click();
     const time = page.getByLabel('Time · Asia/Tokyo', { exact: true });
     assert.equal(await time.inputValue(), '19:00');
@@ -120,6 +125,7 @@ test(
     assert.equal(await page.getByText('@fixture-gm · GM', { exact: true }).count(), 1);
 
     admin = true;
+    accountId = '123456789012345679';
     await page.goto(base);
     await page.getByText('Create a campaign', { exact: true }).click();
     const prefix = page.getByLabel('Title prefix', { exact: true });
@@ -173,6 +179,8 @@ test(
     assert.equal(createdSettings.titlePrefix, '');
     assert.equal(createdSettings.foundryWorld, 'bloodlords');
     await page.waitForURL(`**/campaigns/${id}`);
+    await auditTab.click();
+    await page.getByText('Campaign created', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Configure', exact: true }).click();
     assert.equal(await prefix.inputValue(), 'Act I:');
     await prefix.fill('Act II:');
@@ -186,6 +194,13 @@ test(
     for (const settings of [createdSettings, editedSettings]) {
       assert.ok(!Object.hasOwn(settings, 'driveFolder') && !Object.hasOwn(settings, 'foundryServer'));
     }
+
+    // Same account in GM-only mode, viewing its assigned campaign.
+    admin = false;
+    c.gmId = accountId;
+    await page.reload();
+    await page.getByRole('heading', { name: c.name, exact: true }).waitFor();
+    assert.equal(await auditTab.count(), 0);
 
     await page.unrouteAll();
     await page.goto(base);

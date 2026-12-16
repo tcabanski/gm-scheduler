@@ -223,7 +223,7 @@ export function Campaign({ id, me, api }) {
               {campaign.description && <p className="prose">{campaign.description}</p>}
             </header>
             <nav className="tabbar" aria-label="Campaign sections">
-              {['Schedule', 'Cast', 'Audit', ...(me.admin ? ['Configure'] : [])].map((v) => (
+              {['Schedule', 'Cast', ...(me.admin ? ['Audit', 'Configure'] : [])].map((v) => (
                 <button key={v} aria-pressed={tab === v} onClick={() => setTab(v)}>
                   {v}
                 </button>
@@ -321,7 +321,7 @@ export function Campaign({ id, me, api }) {
                 <CastList key={version} rows={campaign.cast} editable={editable} save={save} />
               </section>
             )}
-            {tab === 'Audit' && (
+            {me.admin && tab === 'Audit' && (
               <section>
                 <h2>Audit trail</h2>
                 <AuditList api={api} path={path} version={version} zone={zone} />
