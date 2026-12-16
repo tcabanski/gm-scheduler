@@ -398,6 +398,10 @@ input[type='checkbox'] {
   min-height: 44px;
   cursor: pointer;
 }
+.check:has(input[name='honorsDst']:disabled) {
+  color: #aaa;
+  cursor: default;
+}
 .companion {
   display: grid;
   grid-template-columns: 1fr 1fr auto;

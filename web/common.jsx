@@ -4,6 +4,18 @@ import { Temporal } from '@js-temporal/polyfill';
 export const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 export const zones = ['UTC', ...Intl.supportedValuesOf('timeZone')];
 export const today = (zone) => Temporal.Now.plainDateISO(zone).toString();
+export function hasClockTransition(date, zone) {
+  if (!/^20\d\d-\d\d-\d\d$/.test(date) || !/^[A-Za-z]/.test(zone)) return null;
+  try {
+    const first = Temporal.PlainDate.from(date);
+    const start = first.toZonedDateTime(zone);
+    const end = first.add({ months: 12 }).toZonedDateTime(zone);
+    const next = start.subtract({ nanoseconds: 1 }).getTimeZoneTransition('next');
+    return next !== null && Temporal.ZonedDateTime.compare(next, end) < 0;
+  } catch {
+    return null;
+  }
+}
 export const wall = (iso, zone) =>
   Temporal.Instant.from(iso).toZonedDateTimeISO(zone).toPlainDateTime().toString({ smallestUnit: 'minute' });
 export const utc = (local, zone) =>
@@ -124,12 +136,12 @@ export function Field({ label, children, ...props }) {
     </label>
   );
 }
-export function Check({ label, name, checked, onChange }) {
+export function Check({ label, checked, onChange, ...props }) {
   return (
     <label className="check">
       <input
         type="checkbox"
-        name={name}
+        {...props}
         checked={onChange ? checked : undefined}
         defaultChecked={onChange ? undefined : checked}
         onChange={onChange}

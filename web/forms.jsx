@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Badge, Check, Field, Form, Task, today, zones } from './common.jsx';
+import { Badge, Check, Field, Form, hasClockTransition, Task, today, zones } from './common.jsx';
 
 const metadata = [
   ['name', 'Campaign name', 120],
@@ -32,6 +32,10 @@ function ruleData(form, creating) {
 }
 function RuleFields({ rule, creating }) {
   const [pattern, setPattern] = useState(rule?.pattern ?? 'weekly');
+  const [timezone, setTimezone] = useState(rule?.timezone ?? 'America/Chicago');
+  const [firstDate, setFirstDate] = useState(() => rule?.firstDate ?? today(timezone));
+  const [honorsDst, setHonorsDst] = useState(rule?.honorsDst ?? true);
+  const canAdjustDst = hasClockTransition(firstDate, timezone.trim());
   return (
     <div className="fields">
       {!creating && (
@@ -48,21 +52,23 @@ function RuleFields({ rule, creating }) {
         name="firstDate"
         type="date"
         required
-        defaultValue={rule?.firstDate ?? today(rule?.timezone ?? 'America/Chicago')}
+        value={firstDate}
+        onChange={(e) => setFirstDate(e.target.value)}
       />
       <Field
         label="Starting time"
         name="localTime"
         type="time"
         required
-        defaultValue={rule?.localTime ?? '19:00'}
+        defaultValue={rule?.localTime ?? '18:00'}
       />
       <Field
         label="Campaign timezone"
         name="timezone"
         list="iana-zones"
         required
-        defaultValue={rule?.timezone ?? 'America/Chicago'}
+        value={timezone}
+        onChange={(e) => setTimezone(e.target.value)}
       />
       <Field
         label="Duration (minutes)"
@@ -91,11 +97,21 @@ function RuleFields({ rule, creating }) {
           </select>
         </Field>
       </div>
-      <Check
-        label="Adjust for US daylight saving time"
-        name="honorsDst"
-        checked={rule?.honorsDst ?? true}
-      />
+      <div>
+        <Check
+          label="DST"
+          name="honorsDst"
+          aria-describedby="dst-help"
+          disabled={!canAdjustDst}
+          checked={Boolean(canAdjustDst && honorsDst)}
+          onChange={(e) => setHonorsDst(e.target.checked)}
+        />
+        <p id="dst-help" className="quiet">
+          Checked keeps the same local time in the campaign timezone; unchecked keeps the same UTC time.
+          {canAdjustDst === false && ' This timezone has no clock changes in the 12 months from the first session date.'}
+          {canAdjustDst === null && ' Enter a valid campaign timezone and first session date to check for clock changes.'}
+        </p>
+      </div>
     </div>
   );
 }

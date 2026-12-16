@@ -58,6 +58,7 @@ test(
       content: { title: 'The Crossing', teaser: 'Roll initiative.' },
     };
     let edited = false;
+    let admin = false;
     await page.route('**/*', async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== base) return route.abort();
@@ -66,12 +67,13 @@ test(
       if (url.pathname === '/api/ui/me')
         json = {
           id: 'fixture',
-          admin: false,
+          admin,
           timezone: 'Asia/Tokyo',
           csrf: 'fixture-csrf',
           handle: 'fixture-gm',
         };
-      if (url.pathname === '/api/ui/campaigns') json = [{ ...c, gm: 'fixture-gm', next: row }];
+      if (url.pathname === '/api/ui/campaigns')
+        json = route.request().method() === 'POST' ? { id } : [{ ...c, gm: 'fixture-gm', next: row }];
       if (url.pathname === `/api/ui/campaigns/${id}`) json = { ...c, latest: null, next: [row] };
       if (url.pathname === `/api/ui/campaigns/${id}/slots/${row.id}`) {
         assert.equal(route.request().headers()['x-csrf-token'], 'fixture-csrf');
@@ -114,6 +116,51 @@ test(
     await page.getByRole('button', { name: 'Cast', exact: true }).click();
     await page.getByRole('heading', { name: 'Cast & companions' }).waitFor();
     assert.equal(await page.getByText('@fixture-gm · GM', { exact: true }).count(), 1);
+
+    admin = true;
+    await page.goto(base);
+    await page.getByText('Create a campaign', { exact: true }).click();
+    assert.equal(await page.getByLabel('Starting time').inputValue(), '18:00');
+    const date = page.getByLabel('First session date');
+    const zone = page.getByLabel('Campaign timezone');
+    const dst = page.getByRole('checkbox', { name: 'DST', exact: true });
+    await date.fill('2026-01-02');
+    assert.equal(await zone.inputValue(), 'America/Chicago');
+    assert.equal(await dst.isEnabled(), true);
+    assert.equal(await dst.isChecked(), true);
+    await zone.fill('Europe/London');
+    assert.equal(await dst.isEnabled(), true);
+    assert.equal(await dst.isChecked(), true);
+    await dst.uncheck();
+    await zone.fill('Europe/');
+    assert.equal(await dst.isDisabled(), true);
+    await zone.fill('Asia/Ho_Chi_Minh');
+    assert.equal(await dst.isDisabled(), true);
+    assert.equal(await dst.isChecked(), false);
+    await page.getByText(/has no clock changes in the 12 months/).waitFor();
+    await zone.fill('America/Chicago');
+    assert.equal(await dst.isEnabled(), true);
+    assert.equal(await dst.isChecked(), false);
+    await dst.check();
+    await date.fill('');
+    assert.equal(await dst.isDisabled(), true);
+    await date.fill('2026-01-02');
+    assert.equal(await dst.isChecked(), true);
+    await zone.fill('UTC');
+    assert.equal(await dst.isDisabled(), true);
+    assert.equal(await dst.isChecked(), false);
+    await page.getByLabel('Campaign name', { exact: true }).fill('New Vale');
+    await page.getByLabel('Short name', { exact: true }).fill('NV');
+    await page.getByLabel('Game system', { exact: true }).fill('Test system');
+    await page.getByLabel('GM Discord ID', { exact: true }).fill('123456789012345678');
+    await page.getByLabel('GM Discord handle', { exact: true }).fill('fixture-gm');
+    const [create] = await Promise.all([
+      page.waitForRequest((request) => request.url() === `${base}/api/ui/campaigns` && request.method() === 'POST'),
+      page.getByRole('button', { name: 'Create campaign', exact: true }).click(),
+    ]);
+    assert.equal(create.postDataJSON().rule.honorsDst, false);
+    await page.waitForURL(`**/campaigns/${id}`);
+
     await page.unrouteAll();
     await page.goto(base);
     const signIn = page.getByRole('link', { name: 'Sign in with Discord' });
