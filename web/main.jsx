@@ -66,6 +66,8 @@ function Dashboard({ api, me }) {
         <details className="panel create">
           <summary>Create a campaign</summary>
           <CampaignForm
+            api={api}
+            bot={me.botLookup}
             save={async (data) => {
               const row = await api('/campaigns', 'POST', data);
               location.assign(`/campaigns/${row.id}`);
@@ -298,12 +300,15 @@ function SignedIn({ initial }) {
     <>
       <header className="top">
         <div className="bar">
-          <a href="/" className="brand">
-            <span className="sigil" aria-hidden="true">
-              ◈
-            </span>{' '}
-            GM Scheduler
-          </a>
+          <div className="identity">
+            <a href="/" className="brand">
+              <span className="sigil" aria-hidden="true">
+                ◈
+              </span>{' '}
+              GM Scheduler
+            </a>
+            <small className="build-label">{__BUILD_VERSION__}</small>
+          </div>
           <nav aria-label="Main navigation">
             <a href="/">Campaigns</a>
             {me.admin && (

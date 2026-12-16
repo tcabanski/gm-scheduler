@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { makeApp } from '../server/app.js';
+import pkg from '../package.json' with { type: 'json' };
 
 const executablePath =
   process.env.CHROMIUM_PATH ??
@@ -92,8 +93,13 @@ test(
       .catch(async (err) => {
         throw new Error(`${err.message}\n${errors.join('\n')}\n${await page.locator('body').innerText()}`);
       });
+    const buildLabel = page.locator('header.top .build-label');
+    const label = await buildLabel.innerText();
+    const series = pkg.version.split('.').slice(0, 2).join('.');
+    assert.match(label, new RegExp(`^v${RegExp.escape(series)}\\.(0|[1-9]\\d*)$`));
     await page.getByRole('link', { name: /Fixture Vale/ }).click();
     await page.getByRole('heading', { name: 'The Crossing' }).waitFor();
+    assert.equal(await buildLabel.innerText(), label);
     assert.equal(await page.getByRole('button', { name: 'Configure' }).count(), 0);
     await page.getByText('Edit time or duration', { exact: true }).click();
     const time = page.getByLabel('Time · Asia/Tokyo', { exact: true });

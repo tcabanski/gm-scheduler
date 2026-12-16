@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Badge, Check, Field, Form, PageNav, State, Task, useLoad, utc, wall, when } from './common.jsx';
-import { CampaignForm, CastList, IntegrationForm, RecurrenceForm } from './forms.jsx';
+import { CampaignForm, CastList } from './forms.jsx';
 
 function Session({ row, zone, save, editable }) {
   const local = wall(row.startsAt, zone);
@@ -328,35 +328,16 @@ export function Campaign({ id, me, api }) {
               </section>
             )}
             {tab === 'Configure' && me.admin && (
-              <div className="stack">
-                <section className="panel">
-                  <h2>Campaign settings</h2>
-                  <p className="quiet id">
-                    Permanent ID: {id} · starts at session {campaign.startNumber}
-                  </p>
-                  <CampaignForm key={version} campaign={campaign} save={(data) => save('', 'PATCH', data)} />
-                </section>
-                {editable && (
-                  <section className="panel">
-                    <h2>Effective-dated recurrence</h2>
-                    <RecurrenceForm
-                      key={version}
-                      campaign={campaign}
-                      save={(data) => save('/rule', 'PUT', data)}
-                    />
-                  </section>
-                )}
-                <section className="panel">
-                  <h2>Integration settings</h2>
-                  <IntegrationForm
-                    key={version}
-                    settings={campaign.settings}
-                    save={(data) => save('/settings', 'PUT', data)}
-                    api={api}
-                    bot={me.botLookup}
-                  />
-                </section>
-              </div>
+              <section>
+                <h2>Campaign settings</h2>
+                <p className="quiet id">Permanent ID: {id}</p>
+                <CampaignForm
+                  campaign={campaign}
+                  save={(data) => save('', 'PATCH', data)}
+                  api={api}
+                  bot={me.botLookup}
+                />
+              </section>
             )}
           </>
         );

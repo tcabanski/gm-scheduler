@@ -95,6 +95,9 @@ export const settings = z.strictObject({
   schedulingChannelId: optionalId,
   notesChannelId: optionalId,
   recordingChannelId: optionalId,
+}).refine((s) => s.mode !== 'full' || Boolean(s.obsidianFolder.trim()), {
+  path: ['obsidianFolder'],
+  message: 'Enter an Obsidian campaign folder for full processing',
 });
 export const metadata = {
   name: name(120),

@@ -17,6 +17,7 @@ const cookie = (req, key) =>
     .find((v) => v.startsWith(`${key}=`))
     ?.slice(key.length + 1);
 const opaque = (value) => typeof value === 'string' && /^[\w-]{43}$/.test(value);
+const gmPrefix = 'gm.';
 const sessionAge = 7 * 86400000;
 const adminList = z
   .array(z.strictObject({ id: snowflake, handle: name(100) }))
@@ -79,13 +80,14 @@ export function auth(db, config) {
   return {
     async user(req, res, next) {
       const raw = cookie(req, sessionKey);
+      const normal = opaque(raw);
       const session =
-        opaque(raw) &&
+        (normal || (raw?.startsWith(gmPrefix) && opaque(raw.slice(gmPrefix.length)))) &&
         (await db.loginSession.findUnique({ where: { hash: digest(raw) }, include: { account: true } }));
       if (!session || session.expiresAt <= new Date()) throw new HttpError(401, 'Sign in with Discord');
       req.session = session;
       req.actor = session.accountId;
-      req.admin = config.admins.has(req.actor);
+      req.admin = normal && config.admins.has(req.actor);
       if (
         !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
         (req.get('origin') !== config.origin || !equal(req.get('x-csrf-token'), session.csrf))
@@ -97,7 +99,9 @@ export function auth(db, config) {
       const tz = zone.safeParse(req.query.tz);
       const state = token();
       const payload = Buffer.from(
-        JSON.stringify({ state, tz: tz.success ? tz.data : 'UTC', exp: Date.now() + 600000 }),
+        JSON.stringify({
+          state, tz: tz.success ? tz.data : 'UTC', exp: Date.now() + 600000, gm: req.query.mode === 'gm',
+        }),
       ).toString('base64url');
       res.cookie(oauthKey, `${payload}.${sign(payload)}`, { ...opts, maxAge: 600000 });
       const params = new URLSearchParams({
@@ -114,7 +118,7 @@ export function auth(db, config) {
       res.clearCookie(oauthKey, opts);
       if (!payload || !equal(signature, sign(payload)))
         throw new HttpError(400, 'Invalid OAuth state; sign in again');
-      const { state, tz, exp } = JSON.parse(Buffer.from(payload, 'base64url').toString());
+      const { state, tz, exp, gm: gmOnly } = JSON.parse(Buffer.from(payload, 'base64url').toString());
       if (
         Date.now() > exp ||
         !equal(req.query.state, state) ||
@@ -148,12 +152,13 @@ export function auth(db, config) {
       } catch {
         throw new HttpError(502, 'Discord sign-in failed; try again');
       }
-      const raw = token();
+      const { id, username: handle } = profile;
+      const admin = config.admins.has(id);
+      const raw = gmOnly === true && admin ? `${gmPrefix}${token()}` : token();
       const existing = cookie(req, sessionKey);
       await db.$transaction(async (tx) => {
-        const { id, username: handle } = profile;
         if (
-          !config.admins.has(id) &&
+          !admin &&
           !(await tx.campaign.findFirst({ where: { gmId: id }, select: { id: true } }))
         )
           throw new HttpError(403, 'No campaign assignment');

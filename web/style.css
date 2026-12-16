@@ -141,6 +141,7 @@ footer span,
 }
 .bar,
 .bar nav,
+.identity,
 .actions,
 .section-head,
 .session-top {
@@ -171,6 +172,10 @@ footer span,
   align-items: center;
   gap: 0.45rem;
   min-height: 44px;
+}
+.build-label {
+  color: var(--muted);
+  font-size: 0.8rem;
 }
 .sigil {
   font-size: 1.45rem;
@@ -339,6 +344,13 @@ details[open] > summary::before {
 }
 .create {
   margin-top: 1.2rem;
+}
+.campaign-form > fieldset {
+  display: grid;
+  gap: 0.65rem;
+}
+.campaign-form details > summary {
+  width: 100%;
 }
 fieldset {
   padding: 0;

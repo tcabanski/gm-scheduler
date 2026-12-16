@@ -8,7 +8,7 @@ const metadata = [
   ['gmId', 'GM Discord ID', 20],
   ['gmName', 'GM Discord handle', 100],
 ];
-const statuses = ['setup', 'active', 'paused', 'ended'];
+const statusLabels = { setup: 'Setup (not published)', active: 'Active', paused: 'Paused', ended: 'Archived' };
 const ruleKeys = [
   'effective',
   'firstDate',
@@ -44,21 +44,21 @@ function RuleFields({ rule, creating }) {
         />
       )}
       <Field
-        label="First local date (anchors weekday)"
+        label="First session date"
         name="firstDate"
         type="date"
         required
-        defaultValue={rule?.firstDate ?? today('America/Chicago')}
+        defaultValue={rule?.firstDate ?? today(rule?.timezone ?? 'America/Chicago')}
       />
       <Field
-        label="Campaign wall time"
+        label="Starting time"
         name="localTime"
         type="time"
         required
         defaultValue={rule?.localTime ?? '19:00'}
       />
       <Field
-        label="Campaign IANA timezone"
+        label="Campaign timezone"
         name="timezone"
         list="iana-zones"
         required
@@ -80,9 +80,9 @@ function RuleFields({ rule, creating }) {
           ))}
         </select>
       </Field>
-      {pattern === 'monthly' && (
+      <div hidden={pattern !== 'monthly'}>
         <Field label="Weekday in month">
-          <select name="ordinal" defaultValue={rule?.ordinal ?? 1}>
+          <select name="ordinal" disabled={pattern !== 'monthly'} defaultValue={rule?.ordinal ?? 1}>
             {['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Last'].map((v, i) => (
               <option key={v} value={i === 5 ? -1 : i + 1}>
                 {v}
@@ -90,210 +90,231 @@ function RuleFields({ rule, creating }) {
             ))}
           </select>
         </Field>
-      )}
+      </div>
       <Check
-        label="Honors US DST (keep campaign wall time)"
+        label="Adjust for US daylight saving time"
         name="honorsDst"
         checked={rule?.honorsDst ?? true}
       />
     </div>
   );
 }
-export function CampaignForm({ campaign, save }) {
-  const gm = campaign?.cast.find((row) => row.isGm && !row.retired);
-  return (
-    <Form
-      label={campaign ? 'Save campaign' : 'Create campaign'}
-      onSave={(form) => {
-        const data = pick(form, [...metadata.map(([key]) => key), 'description']);
-        if (!campaign)
-          return save({ ...data, startNumber: Number(form.get('startNumber')), rule: ruleData(form, true) });
-        if (
-          form.get('status') === 'ended' &&
-          campaign.status !== 'ended' &&
-          !confirm('Archive this campaign permanently?')
-        )
-          return;
-        return save({ ...data, status: form.get('status') });
-      }}
-    >
-      <div className="fields">
-        {metadata.map(([key, label, maxLength]) => (
-          <Field
-            key={key}
-            label={label}
-            name={key}
-            required
-            maxLength={maxLength}
-            pattern={key === 'gmId' ? '[0-9]{17,20}' : undefined}
-            defaultValue={key === 'gmName' ? gm?.discordName : campaign?.[key]}
-          />
-        ))}
-        {campaign ? (
-          <Field label="Campaign status">
-            <select name="status" defaultValue={campaign.status}>
-              {statuses
-                .filter((s) =>
-                  campaign.status === 'ended' ? s === 'ended' : s !== 'setup' || campaign.status === 'setup',
-                )
-                .map((s) => (
-                  <option key={s}>{s}</option>
-                ))}
-            </select>
-          </Field>
-        ) : (
-          <Field
-            label="Starting session number"
-            name="startNumber"
-            type="number"
-            min="0"
-            max="1000000"
-            required
-            defaultValue="0"
-          />
-        )}
-      </div>
-      <Field label="Description">
-        <textarea name="description" maxLength={5000} rows={3} defaultValue={campaign?.description} />
-      </Field>
-      {!campaign && (
-        <>
-          <h3>Initial recurrence</h3>
-          <RuleFields creating />
-        </>
-      )}
-    </Form>
-  );
-}
-export function RecurrenceForm({ campaign, save }) {
-  const r = campaign.rules[0];
-  return (
-    <>
-      <p className="quiet">
-        Dates and times here use the campaign zone. Individual sessions are edited in your own zone.
-      </p>
-      <ul className="rule-list">
-        {campaign.rules.map((rule) => (
-          <li key={rule.id}>
-            <strong>{rule.effective}</strong> · {rule.pattern}
-            {rule.ordinal != null && ` (${rule.ordinal === -1 ? 'last' : rule.ordinal})`} · anchor{' '}
-            {rule.firstDate} {rule.localTime} · {rule.timezone} ·{' '}
-            {rule.honorsDst ? 'wall clock' : 'fixed UTC'} · {rule.duration} min
-          </li>
-        ))}
-      </ul>
-      <Form label="Save recurrence" onSave={(f) => save(ruleData(f, false))}>
-        <RuleFields
-          rule={campaign.status === 'setup' ? r : { ...r, effective: undefined, firstDate: undefined }}
-        />
-      </Form>
-    </>
-  );
-}
-const flags = [
-  ['updateNextTitle', 'Update next title'],
-  ['updateNextTeaser', 'Update next teaser'],
-  ['foundryPosting', 'Foundry posting'],
-  ['prepDelivery', 'Prep delivery'],
-  ['notesDelivery', 'Notes delivery'],
-];
-const integration = [
-  ['titlePrefix', 'Title prefix', 160],
-  ['obsidianFolder', 'Exact Obsidian folder', 500],
-  ['driveFolder', 'Drive folder override', 500],
-  ['foundryServer', 'Foundry server reference', 300],
-  ['foundryWorld', 'Foundry world', 300],
-];
+const modes = { off: 'Off', full: 'Full processing', 'recording-cleanup-only': 'Recording cleanup only' };
+const flags = ['updateNextTitle', 'updateNextTeaser', 'prepDelivery', 'notesDelivery', 'foundryPosting'];
 const channels = [
   ['schedulingChannelId', 'Scheduling channel ID'],
   ['notesChannelId', 'Notes channel ID'],
   ['recordingChannelId', 'Recording channel ID'],
 ];
-export function IntegrationForm({ settings: s, save, api, bot }) {
-  const [guild, setGuild] = useState(s.guildId);
-  const [options, setOptions] = useState([]);
+const settingFields = [
+  'mode', 'obsidianFolder', 'guildId', ...channels.map(([key]) => key),
+  'foundryServer', 'foundryWorld', 'titlePrefix', 'fixedTeaser', 'driveFolder',
+];
+
+function Section({ title, children, open }) {
+  return (
+    <details className="panel" open={open}>
+      <summary>{title}</summary>
+      {children}
+    </details>
+  );
+}
+
+export function CampaignForm({ campaign, save, api, bot }) {
+  const gm = campaign?.cast.find((row) => row.isGm && !row.retired);
+  const s = campaign?.settings ?? {};
+  const creating = !campaign;
+  const archived = campaign?.status === 'ended';
+  const statuses = Object.keys(statusLabels).filter((v) => {
+    if (creating) return v === 'setup' || v === 'active';
+    if (archived) return v === 'ended';
+    return v !== 'setup' || campaign.status === 'setup';
+  });
+  const initial = campaign?.status === 'setup' && !campaign.latest;
+  const canChangeNumber = creating || campaign.canChangeStartNumber;
+  const rule = campaign?.rules?.[0];
+  const [revise, setRevise] = useState(false);
+  const [status, setStatus] = useState(campaign?.status ?? 'setup');
+  const [mode, setMode] = useState(s.mode ?? 'off');
+  const [guild, setGuild] = useState(s.guildId ?? '');
+  const [suggestions, setSuggestions] = useState(null);
+  const [nextTitle, setNextTitle] = useState(s.updateNextTitle ?? false);
+  const [nextTeaser, setNextTeaser] = useState(s.updateNextTeaser ?? false);
+  const [foundry, setFoundry] = useState(s.foundryPosting ?? false);
+  const full = mode === 'full';
+
   return (
     <Form
-      onSave={(form) =>
-        save({
-          ...pick(form, [
-            'mode',
-            'fixedTeaser',
-            'guildId',
-            ...integration.map(([k]) => k),
-            ...channels.map(([k]) => k),
-          ]),
-          ...Object.fromEntries(flags.map(([k]) => [k, form.has(k)])),
-        })
-      }
+      className="campaign-form"
+      label={creating ? 'Create campaign' : 'Save campaign'}
+      onSave={async (form, fields) => {
+        if (status === 'ended' && !archived && !confirm('Archive this campaign permanently?')) return;
+        // Disabled settings still belong to the campaign and retain their draft values.
+        const settings = Object.fromEntries([
+          ...settingFields.map((key) => [key, fields.namedItem(key).value]),
+          ...flags.map((key) => [key, fields.namedItem(key).checked]),
+        ]);
+        const startNumber = Number(form.get('startNumber'));
+        await save({
+          ...pick(form, [...metadata.map(([key]) => key), 'description']),
+          status,
+          ...(canChangeNumber && startNumber !== campaign?.startNumber ? { startNumber } : {}),
+          ...(creating || revise ? { rule: ruleData(form, creating) } : {}),
+          ...(creating || Object.entries(settings).some(([key, value]) => value !== s[key]) ? { settings } : {}),
+        });
+        setRevise(false);
+      }}
     >
-      <p className="quiet">
-        These settings guide external clients. This app does not run transcription, post messages, or deliver
-        files.
-      </p>
-      <div className="fields">
+      <Section title="Campaign information" open>
+        <div className="fields">
+          {metadata.map(([key, label, maxLength]) => (
+            <Field
+              key={key}
+              label={label}
+              name={key}
+              required
+              maxLength={maxLength}
+              pattern={key === 'gmId' ? '[0-9]{17,20}' : undefined}
+              defaultValue={key === 'gmName' ? gm?.discordName : campaign?.[key]}
+            />
+          ))}
+          <Field label="Campaign status">
+            <select name="status" value={status} onChange={(e) => setStatus(e.target.value)}>
+              {statuses.map((v) => <option key={v} value={v}>{statusLabels[v]}</option>)}
+            </select>
+          </Field>
+        </div>
+        <Field label="Description">
+          <textarea name="description" maxLength={5000} rows={3} defaultValue={campaign?.description} />
+        </Field>
+        <Field
+          label="Obsidian campaign folder"
+          name="obsidianFolder"
+          maxLength={500}
+          required={full}
+          pattern={String.raw`(?!\s*\.{1,2}\s*$)${full ? String.raw`(?=.*\S)` : ''}[^\/\\:\x00]*`}
+          defaultValue={s.obsidianFolder}
+          aria-describedby="obsidian-help"
+        />
+        <p id="obsidian-help" className="quiet">
+          Enter the exact folder name under RPG/Campaigns, for example <strong>5 Friday - Blood Lords</strong>.
+          Required for full processing.
+        </p>
+      </Section>
+      <Section title="Scheduling" open={creating}>
+        <p className="quiet">You can set up the schedule without connecting any integrations.</p>
+        <Field
+          label="Starting session number"
+          name="startNumber"
+          type="number"
+          min="0"
+          max="1000000"
+          required
+          disabled={!canChangeNumber}
+          defaultValue={campaign?.startNumber ?? 0}
+        />
+        {!canChangeNumber && <p className="quiet">The starting number is locked to protect session history.</p>}
+        {campaign && (
+          <>
+            <ul className="rule-list">
+              {campaign.rules?.map((r) => (
+                <li key={r.id}>
+                  <strong>{r.effective}</strong> · {r.pattern}
+                  {r.ordinal != null && ` (${r.ordinal === -1 ? 'last' : r.ordinal})`} · first session{' '}
+                  {r.firstDate} {r.localTime} · {r.timezone} ·{' '}
+                  {r.honorsDst ? 'same local time' : 'fixed UTC'} · {r.duration} min
+                </li>
+              ))}
+            </ul>
+            {!archived && (
+              <Check label="Change recurrence" name="revise" checked={revise} onChange={(e) => setRevise(e.target.checked)} />
+            )}
+          </>
+        )}
+        {!archived && (
+          <fieldset disabled={!creating && !revise} hidden={!creating && !revise}>
+            {!creating && !initial && <p className="quiet">Choose when the new recurrence takes effect in the campaign timezone.</p>}
+            <RuleFields
+              creating={creating}
+              rule={initial ? rule : { ...rule, effective: undefined, firstDate: undefined }}
+            />
+          </fieldset>
+        )}
+      </Section>
+      <Section title="Discord">
+        <p className="quiet">Optional. Enter your Discord server and channel IDs to route messages.</p>
+        <div className="fields">
+          <Field
+            label="Discord server ID"
+            name="guildId"
+            value={guild}
+            pattern="[0-9]{17,20}"
+            onChange={(e) => setGuild(e.target.value)}
+          />
+          {channels.map(([key, label]) => (
+            <Field
+              key={key}
+              label={label}
+              name={key}
+              pattern="[0-9]{17,20}"
+              list="discord-channels"
+              defaultValue={s[key]}
+            />
+          ))}
+        </div>
+        <datalist id="discord-channels">
+          {suggestions?.guild === guild && suggestions.rows.map((row) => (
+            <option key={row.id} value={row.id}>{row.name}</option>
+          ))}
+        </datalist>
+        {bot && (
+          <Task key={guild}>
+            {(run, busy) => (
+              <button
+                type="button"
+                disabled={busy || !/^\d{17,20}$/.test(guild)}
+                onClick={() => run(async () => {
+                  setSuggestions({ guild, rows: await api(`/admin/discord-channels/${guild}`) });
+                })}
+              >
+                Load channel suggestions
+              </button>
+            )}
+          </Task>
+        )}
+      </Section>
+      <Section title="RPG processing">
+        <p className="quiet">These settings guide external tools; the scheduler does not process recordings or send posts.</p>
         <Field label="Processing mode">
-          <select name="mode" defaultValue={s.mode}>
-            {['off', 'full', 'recording-cleanup-only'].map((v) => (
-              <option key={v}>{v}</option>
-            ))}
+          <select name="mode" value={mode} onChange={(e) => setMode(e.target.value)}>
+            {Object.entries(modes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
         </Field>
-        {integration.map(([k, label, maxLength]) => (
-          <Field key={k} label={label} name={k} maxLength={maxLength} defaultValue={s[k]} />
-        ))}
-      </div>
-      <Field label="Fixed teaser">
-        <textarea name="fixedTeaser" maxLength={4000} defaultValue={s.fixedTeaser} />
-      </Field>
-      <div className="fields">
-        {flags.map(([k, label]) => (
-          <Check key={k} name={k} label={label} checked={s[k]} />
-        ))}
-      </div>
-      <h3>Discord routing</h3>
-      <div className="fields">
-        <Field
-          label="Discord guild ID"
-          name="guildId"
-          value={guild}
-          pattern="[0-9]{17,20}"
-          onChange={(e) => {
-            setGuild(e.target.value);
-            setOptions([]);
-          }}
-        />
-        {channels.map(([k, label]) => (
-          <Field
-            key={k}
-            label={label}
-            name={k}
-            pattern="[0-9]{17,20}"
-            list="discord-channels"
-            defaultValue={s[k]}
-          />
-        ))}
-      </div>
-      <datalist id="discord-channels">
-        {options.map((row) => (
-          <option key={row.id} value={row.id}>
-            {row.name}
-          </option>
-        ))}
-      </datalist>
-      {bot && (
-        <Task>
-          {(run, busy) => (
-            <button
-              type="button"
-              disabled={busy || !/^\d{17,20}$/.test(guild)}
-              onClick={() => run(async () => setOptions(await api(`/admin/discord-channels/${guild}`)))}
-            >
-              Load channel suggestions
-            </button>
-          )}
-        </Task>
-      )}
+        <fieldset className="fields">
+          <Check label="Update next title" name="updateNextTitle" checked={nextTitle} onChange={(e) => setNextTitle(e.target.checked)} />
+          <Check label="Update next teaser" name="updateNextTeaser" checked={nextTeaser} onChange={(e) => setNextTeaser(e.target.checked)} />
+        </fieldset>
+        {!full && <p className="quiet">Prep and notes delivery are available with full processing.</p>}
+        <fieldset className="fields" disabled={!full}>
+          <Check label="Prep delivery" name="prepDelivery" checked={s.prepDelivery} />
+          <Check label="Notes delivery" name="notesDelivery" checked={s.notesDelivery} />
+        </fieldset>
+      </Section>
+      <Section title="Foundry">
+        <Check label="Foundry posting" name="foundryPosting" checked={foundry} onChange={(e) => setFoundry(e.target.checked)} />
+        <div className="fields">
+          <Field label="Foundry server reference" name="foundryServer" maxLength={300} disabled={!foundry} defaultValue={s.foundryServer} />
+          <Field label="Foundry world" name="foundryWorld" maxLength={300} disabled={!foundry} defaultValue={s.foundryWorld} />
+        </div>
+      </Section>
+      <Section title="Advanced options">
+        <p className="quiet">Enable next title or teaser updates in RPG processing to edit the corresponding option.</p>
+        <Field label="Title prefix" name="titlePrefix" maxLength={160} disabled={!nextTitle} defaultValue={s.titlePrefix} />
+        <Field label="Fixed teaser">
+          <textarea name="fixedTeaser" maxLength={4000} disabled={!nextTeaser} defaultValue={s.fixedTeaser} />
+        </Field>
+        <Field label="Drive folder override" name="driveFolder" maxLength={500} disabled={mode === 'off'} defaultValue={s.driveFolder} />
+      </Section>
     </Form>
   );
 }

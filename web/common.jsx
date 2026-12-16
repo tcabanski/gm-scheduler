@@ -93,10 +93,16 @@ export function Form({ onSave, children, label = 'Save', className }) {
       {(run, busy) => (
         <form
           className={className}
+          onInvalid={(event) => {
+            for (let section = event.target.closest('details'); section; section = section.parentElement.closest('details')) {
+              section.open = true;
+            }
+          }}
           onSubmit={(event) => {
             event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            run(() => onSave(data));
+            const form = event.currentTarget;
+            const data = new FormData(form);
+            run(() => onSave(data, form.elements));
           }}
         >
           <fieldset disabled={busy}>
@@ -118,10 +124,16 @@ export function Field({ label, children, ...props }) {
     </label>
   );
 }
-export function Check({ label, name, checked }) {
+export function Check({ label, name, checked, onChange }) {
   return (
     <label className="check">
-      <input type="checkbox" name={name} defaultChecked={checked} /> {label}
+      <input
+        type="checkbox"
+        name={name}
+        checked={onChange ? checked : undefined}
+        defaultChecked={onChange ? undefined : checked}
+        onChange={onChange}
+      />{' '}{label}
     </label>
   );
 }

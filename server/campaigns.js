@@ -20,7 +20,7 @@ export function campaignTx(db, id, authorize, work) {
       if (!campaign || !authorize(campaign)) fail(404, 'Campaign not found');
       return work(tx, campaign, new Date());
     },
-    { timeout: 20000 },
+    { timeout: 20000, isolationLevel: 'ReadCommitted' },
   );
 }
 export const slotView = ({ id, date, startsAt, duration, skipped, extra, sessionZero, number, content }) => ({
@@ -37,8 +37,49 @@ export const slotView = ({ id, date, startsAt, duration, skipped, extra, session
 export const slotOrder = [{ startsAt: 'asc' }, { date: 'asc' }];
 const slotInclude = { content: true };
 const castOrder = [{ retired: 'asc' }, { isGm: 'desc' }, { discordName: 'asc' }];
-const createSchema = z.strictObject({ ...v.metadata, startNumber: v.startNumber.default(0), rule: v.rule });
-const updateSchema = z.strictObject({ ...v.metadata, status: v.status });
+const createSchema = z.strictObject({
+  ...v.metadata,
+  status: z.enum(['setup', 'active']).default('setup'),
+  startNumber: v.startNumber.default(0),
+  rule: v.rule,
+  settings: v.settings.prefault({}),
+});
+const updateSchema = z.strictObject({
+  ...v.metadata,
+  status: v.status,
+  startNumber: v.startNumber.optional(),
+  rule: v.rule.optional(),
+  settings: v.settings.optional(),
+});
+async function checkFolder(tx, { obsidianFolder }, id) {
+  if (!obsidianFolder.trim()) return;
+  // ponytail: add a JSON index if this scan gets large. ReadCommitted sees the prior claimant after the lock.
+  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('gm-scheduler:obsidian-folder'), hashtext(${obsidianFolder}))`;
+  const duplicate = await tx.campaign.findFirst({
+    where: { ...(id ? { id: { not: id } } : {}), settings: { path: ['obsidianFolder'], equals: obsidianFolder } },
+    select: { id: true },
+  });
+  if (duplicate) fail(409, 'That Obsidian campaign folder is already used by another campaign.');
+}
+const canChangeStartNumber = async (tx, c, now) =>
+  c.status !== 'ended' &&
+  !(await tx.slot.count({
+    where: {
+      campaignId: c.id,
+      OR: [
+        { sessionZero: true },
+        {
+          cancelled: false,
+          OR: [
+            { startsAt: { lte: now } },
+            { processStatus: { not: 'pending' } },
+            { attempts: { gt: 0 } },
+            { retryRequestedAt: { not: null } },
+          ],
+        },
+      ],
+    },
+  }));
 const pageSchema = z.object({
   offset: z.coerce.number().int().min(0).max(100000).default(0),
   limit: z.coerce.number().int().min(1).max(100).default(24),
@@ -80,6 +121,24 @@ async function checkRule(tx, campaign, rule, now, active) {
   }
 }
 
+async function saveRule(tx, c, rule, now, actor) {
+  editable(c);
+  const initial =
+    c.status === 'setup' &&
+    !(await tx.slot.count({ where: { campaignId: c.id, startsAt: { lte: now }, cancelled: false } }));
+  await checkRule(tx, c, rule, now, !initial);
+  if (initial) await tx.rule.deleteMany({ where: { campaignId: c.id } });
+  await tx.rule.upsert({
+    where: { campaignId_effective: { campaignId: c.id, effective: rule.effective } },
+    create: { ...rule, campaignId: c.id },
+    update: rule,
+  });
+  await audit(tx, c, actor, 'rule.saved', rule);
+}
+const editable = (c) => {
+  if (c.status === 'ended') fail(409, 'Campaign is archived');
+};
+
 export function campaignRoutes(router, db) {
   const route = (method, path, handler) =>
     router[method](`/campaigns/:id${path}`, async (req, res) => {
@@ -92,9 +151,6 @@ export function campaignRoutes(router, db) {
         ),
       );
     });
-  const editable = (c) => {
-    if (c.status === 'ended') fail(409, 'Campaign is archived');
-  };
   const requireAdmin = (req) => {
     if (!req.admin) fail(403, 'Superadmin access required');
   };
@@ -135,14 +191,15 @@ export function campaignRoutes(router, db) {
     );
   });
   router.post('/campaigns', adminOnly, async (req, res) => {
-    const { rule, gmName, ...data } = v.parse(createSchema, req.body);
+    const { rule, gmName, settings, ...data } = v.parse(createSchema, req.body);
     const id = await db.$transaction(
       async (tx) => {
+        await checkFolder(tx, settings);
         const handle = (await tx.account.findUnique({ where: { id: data.gmId } }))?.handle ?? gmName;
         const c = await tx.campaign.create({
           data: {
             ...data,
-            settings: v.settings.parse({}),
+            settings,
             cast: { create: gmData(data.gmId, handle) },
             rules: { create: rule },
           },
@@ -153,7 +210,7 @@ export function campaignRoutes(router, db) {
         await audit(tx, c, req.actor, 'campaign.created', { ...data, gmName: handle, rule });
         return c.id;
       },
-      { timeout: 20000 },
+      { timeout: 20000, isolationLevel: 'ReadCommitted' },
     );
     res.status(201).json({ id });
   });
@@ -187,6 +244,7 @@ export function campaignRoutes(router, db) {
         ? {
             settings,
             gmId,
+            canChangeStartNumber: await canChangeStartNumber(tx, c, now),
             rules: await tx.rule.findMany({ where: { campaignId: c.id }, orderBy: { effective: 'desc' } }),
           }
         : {}),
@@ -194,10 +252,19 @@ export function campaignRoutes(router, db) {
   });
   route('patch', '', async (req, tx, c, now) => {
     requireAdmin(req);
-    const { gmName, ...data } = v.parse(updateSchema, req.body);
+    const { gmName, settings, rule, ...data } = v.parse(updateSchema, req.body);
     if (c.status !== 'setup' && data.status === 'setup')
       fail(409, 'A launched campaign cannot return to setup');
     if (c.status === 'ended' && data.status !== 'ended') fail(409, 'An archived campaign cannot be reopened');
+    if (
+      data.startNumber !== undefined &&
+      data.startNumber !== c.startNumber &&
+      !(await canChangeStartNumber(tx, c, now))
+    ) {
+      fail(409, 'The starting session number is locked to protect the existing schedule and session history.');
+    }
+    if (settings) await checkFolder(tx, settings, c.id);
+    if (rule) await saveRule(tx, c, rule, now, req.actor);
     const handle = (await tx.account.findUnique({ where: { id: data.gmId } }))?.handle ?? gmName;
     if (data.gmId !== c.gmId) {
       await tx.castMember.updateMany({
@@ -210,32 +277,23 @@ export function campaignRoutes(router, db) {
         where: { campaignId: c.id, isGm: true, retired: false },
         data: { discordName: handle },
       });
-    const updated = await tx.campaign.update({ where: { id: c.id }, data });
-    if (updated.status !== 'ended') await reconcile(tx, updated, now);
+    const updated = await tx.campaign.update({ where: { id: c.id }, data: { ...data, settings } });
+    if (rule || updated.status !== 'ended' || updated.startNumber !== c.startNumber)
+      await reconcile(tx, updated, now, { revise: Boolean(rule) });
+    if (settings) await audit(tx, c, req.actor, 'settings.saved');
     await audit(tx, c, req.actor, 'campaign.updated', { ...data, gmName: handle });
     return { ok: true };
   });
   route('put', '/rule', async (req, tx, c, now) => {
     requireAdmin(req);
-    editable(c);
-    const rule = v.parse(v.rule, req.body);
-    const initial =
-      c.status === 'setup' &&
-      !(await tx.slot.count({ where: { campaignId: c.id, startsAt: { lte: now }, cancelled: false } }));
-    await checkRule(tx, c, rule, now, !initial);
-    if (initial) await tx.rule.deleteMany({ where: { campaignId: c.id } });
-    await tx.rule.upsert({
-      where: { campaignId_effective: { campaignId: c.id, effective: rule.effective } },
-      create: { ...rule, campaignId: c.id },
-      update: rule,
-    });
+    await saveRule(tx, c, v.parse(v.rule, req.body), now, req.actor);
     await reconcile(tx, c, now, { revise: true });
-    await audit(tx, c, req.actor, 'rule.saved', rule);
     return { ok: true };
   });
   route('put', '/settings', async (req, tx, c) => {
     requireAdmin(req);
     const settings = v.parse(v.settings, req.body);
+    await checkFolder(tx, settings, c.id);
     await tx.campaign.update({ where: { id: c.id }, data: { settings } });
     // No integration configuration in the GM-visible audit stream.
     await audit(tx, c, req.actor, 'settings.saved');

@@ -14,7 +14,9 @@ CMD ["npm", "run", "db:deploy"]
 
 FROM migrate AS build
 COPY --chown=node:node . .
-RUN npm run build && npm prune --omit=dev --ignore-scripts --no-fund --no-audit
+ENV GM_SCHEDULER_BUILD_COUNTER=/var/cache/gm-scheduler/build-counter
+RUN --mount=type=cache,target=/var/cache/gm-scheduler,id=gm-scheduler-build-counter,uid=1000,gid=1000,sharing=locked \
+    npm run build && npm prune --omit=dev --ignore-scripts --no-fund --no-audit
 
 FROM base AS runtime
 ENV NODE_ENV=production PORT=3000

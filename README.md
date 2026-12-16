@@ -35,7 +35,15 @@ npm run build
 npm start
 ```
 
-Open `APP_ORIGIN`. For Vite hot reload, set that origin to `http://127.0.0.1:5173`, register its OAuth callback, and run `npm start` and `npm run dev` in two terminals; Vite proxies API/auth to port 3000. Make the first campaign as a listed superadmin. It starts in **setup**; activate it from **Configure** to make it visible to schedule clients. Assign the GM by Discord ID even if they have not signed in. The first roster entry is always the current GM; retired players and prior GMs remain visible.
+Open `APP_ORIGIN`. For Vite hot reload, set that origin to `http://127.0.0.1:5173`, register its OAuth callback, and run `npm start` and `npm run dev` in two terminals; Vite proxies API/auth to port 3000.
+
+As a superadmin, use **Create campaign** on the dashboard to save campaign details, scheduling, and any integrations together. New campaigns default to **Setup** (not published), or you can choose **Active** to publish immediately. Assign the GM by Discord ID even if they have not signed in. The first roster entry is always the current GM; retired players and prior GMs remain visible.
+
+**Configure** has the same sections and one **Save campaign** button. Select **Change recurrence** only when you want to revise the schedule; ordinary saves leave recurrence rules alone. You can schedule without any integrations. Full processing requires the exact, unique Obsidian folder name under `RPG/Campaigns`, such as `5 Friday - Blood Lords` (not the full path).
+
+To sign in with GM-only permissions, a configured superadmin can open `<APP_ORIGIN>/auth/login?mode=gm` directly and sign in with their own Discord account. This session shows only campaigns assigned to that account (an empty dashboard if none); edits are real. Use separate browser profiles to keep admin and GM-only sessions open at the same time. To return to admin access in the same profile, log out normally and sign in again through the usual Discord sign-in.
+
+The signed-in header shows `v0.1.0`, `v0.1.1`, `v0.1.2`, and so on. The first two numbers come from `package.json`; the last is the build number, starting at 0. Native Vite builds save the counter per checkout in ignored `.build-counter`; Docker builds save it per BuildKit builder cache. Dev uses the saved number (or 0 if none) without advancing it. Refreshes, restarts and cached Docker builds keep the same label. Deleting the native counter or pruning the builder cache resets its sequence. Run native builds one at a time; if interrupted, remove `.build-counter.lock` only after the build has stopped.
 
 ## Scheduling behavior
 

@@ -1,5 +1,8 @@
 node_modules/
 dist/
+/.build-counter
+/.build-counter.lock
+/.build-counter.tmp
 .env
 .env.*
 !.env.example

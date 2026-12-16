@@ -68,6 +68,7 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   await call(`${ui}/campaigns`, 403, { as: admin, method: 'POST', body: {}, headers: { 'x-csrf-token': '' } });
   const { id } = await call(`${ui}/campaigns`, 201, { as: admin, method: 'POST', body: { ...meta, rule: firstRule } });
   const c = `${ui}/campaigns/${id}`, api = `/api/v1/campaigns/${id}`;
+  assert.equal((await call(c, 200, { as: admin })).status, 'setup');
   assert.deepEqual(await call(`${ui}/campaigns`, 200, { as: other }), []);
   await call(c, 404, { as: other });
   await login(gm);
@@ -101,7 +102,15 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   assert.equal(revised.latest.id, gmView.latest.id);
   assert.equal(revised.next[1].duration, 90);
   assert.equal(revised.next[1].id, two.id);
-  await call(`${c}/settings`, 200, { as: admin, method: 'PUT', body: { mode: 'full', updateNextTitle: true, updateNextTeaser: true, fixedTeaser: 'Fixed', guildId: admin, schedulingChannelId: other } });
+  const folder = '5 Friday - Blood Lords';
+  const fullSettings = { mode: 'full', obsidianFolder: folder, updateNextTitle: true, updateNextTeaser: true, fixedTeaser: 'Fixed', guildId: admin, schedulingChannelId: other };
+  const beforeSettings = await call(c, 200, { as: admin });
+  await call(c, 200, { as: admin, method: 'PATCH', body: { ...meta, status: 'active', settings: fullSettings } });
+  const afterSettings = await call(c, 200, { as: admin });
+  assert.deepEqual(afterSettings.rules, beforeSettings.rules);
+  assert.equal(afterSettings.settings.obsidianFolder, folder);
+  await call(c, 409, { as: admin, method: 'PATCH', body: { ...meta, status: 'active', startNumber: 2 } });
+  assert.ok(!JSON.stringify(await call(`${c}/audit`, 200, { as: gm })).includes(folder));
   const keyPath = `${ui}/admin/keys`;
   const issue = (label, scopes) => call(keyPath, 201, { as: admin, method: 'POST', body: { label, scopes } });
   const reader = await issue('schedule fixture', ['schedule:read']);
@@ -153,6 +162,108 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   await call('/api/v1/schedule', 200, { key: rotated.key });
   await call(`${keyPath}/${rotated.id}`, 204, { as: admin, method: 'DELETE' });
   await call('/api/v1/schedule', 401, { key: rotated.key });
+  const post = (code, body) => call(`${ui}/campaigns`, code, { as: admin, method: 'POST', body });
+  const futureRule = { ...firstRule, firstDate: d(10), effective: d(10) };
+  const setup = { ...meta, status: 'active', startNumber: 1, rule: futureRule };
+  const editFolder = ' 6 Friday - Exact folder ';
+  await post(400, { ...setup, settings: { mode: 'full', obsidianFolder: '   ' } });
+  assert.match((await post(409, { ...setup, settings: { obsidianFolder: folder } })).error, /already used/);
+  assert.equal(await db.campaign.count(), 1);
+  const { id: secondId } = await post(201, { ...setup, settings: { mode: 'full', obsidianFolder: editFolder } });
+  const secondPath = `${ui}/campaigns/${secondId}`;
+  const read = () => call(secondPath, 200, { as: admin });
+  const patch = (code, body) => call(secondPath, code, { as: admin, method: 'PATCH', body });
+  const before = await read();
+  assert.deepEqual([before.status, before.next[0].number, before.settings.obsidianFolder], ['active', 1, editFolder]);
+  await call(`${secondPath}/settings`, 409, { as: admin, method: 'PUT', body: { obsidianFolder: folder } });
+  await call(`${secondPath}/settings`, 200, { as: admin, method: 'PUT', body: before.settings });
+  const changes = { ...meta, name: 'Edited together', status: 'paused', startNumber: 4,
+    settings: { obsidianFolder: editFolder, mode: 'full', foundryWorld: 'New world' },
+    rule: { ...futureRule, pattern: 'biweekly' } };
+  await patch(409, { ...changes, settings: { obsidianFolder: folder } });
+  await patch(409, { ...changes, rule: firstRule });
+  assert.deepEqual(await read(), before);
+  await patch(200, changes);
+  const after = await read();
+  assert.deepEqual([after.name, after.status, after.next[0].number, after.settings.foundryWorld, after.rules[0].pattern],
+    ['Edited together', 'paused', 4, 'New world', 'biweekly']);
+
+  const races = await Promise.all([1, 2].map(() => fetch(`${base}${ui}/campaigns`, {
+    method: 'POST', headers: { ...sessions[admin], 'content-type': 'application/json' },
+    body: JSON.stringify({ ...setup, settings: { obsidianFolder: 'Concurrent folder' } }),
+  })));
+  assert.deepEqual(races.map(r => r.status).sort(), [201, 409]);
+
+  const { id: draftId } = await post(201, { ...meta, rule: futureRule, settings: { obsidianFolder: '   ' } });
+  await post(201, { ...meta, rule: futureRule, settings: { obsidianFolder: '   ' } });
+  const draftPath = `${ui}/campaigns/${draftId}`;
+  const draft = await call(draftPath, 200, { as: admin });
+  await call(draftPath, 409, { as: admin, method: 'PATCH', body: {
+    ...meta, name: 'Must roll back', status: 'active', rule: firstRule, settings: { obsidianFolder: 'Unused' },
+  } });
+  assert.deepEqual(await call(draftPath, 200, { as: admin }), draft);
+  await call(draftPath, 200, { as: admin, method: 'PATCH', body: {
+    ...meta, status: 'active', rule: { ...futureRule, duration: 90 },
+  } });
+  const launched = await call(draftPath, 200, { as: admin });
+  assert.equal(launched.status, 'active');
+  assert.deepEqual(launched.rules.map(r => r.duration), [90]);
   await call(`${ui}/logout`, 204, { as: gm, method: 'POST' });
   await call(c, 401, { as: gm });
+
+  const localFetch = fetch;
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    if (url === 'https://discord.com/api/v10/oauth2/token')
+      return Response.json({ access_token: options.body.get('code') });
+    if (url === 'https://discord.com/api/v10/users/@me')
+      return Response.json({ id: options.headers.Authorization.slice('Bearer '.length), username: 'same-handle' });
+    assert.equal(new URL(url).origin, base);
+    return localFetch(url, options);
+  });
+  async function discordLogin(id, gmOnly, as, status = 302) {
+    const start = await fetch(`${base}/auth/login${gmOnly ? '?mode=gm' : ''}`, { redirect: 'manual' });
+    assert.equal(start.status, 302);
+    const state = new URL(start.headers.get('location')).searchParams.get('state');
+    const oauth = start.headers.get('set-cookie').split(';')[0];
+    // A conflicting callback mode must have no effect in either direction.
+    const path = `/auth/callback?code=${id}&state=${state}&mode=${gmOnly ? 'admin' : 'gm'}`;
+    const prior = sessions[as]?.cookie;
+    const response = await fetch(base + path, { redirect: 'manual', headers: { cookie: prior ? `${oauth}; ${prior}` : oauth } });
+    assert.equal(response.status, status);
+    if (status === 302) {
+      const cookie = response.headers.getSetCookie().find(value => value.startsWith('gm_session=')).split(';')[0];
+      const { csrf } = await call(`${ui}/me`, 200, { headers: { cookie } });
+      if (prior) await call(`${ui}/me`, 401, { as });
+      return { cookie, origin: base, 'x-csrf-token': csrf };
+    }
+  }
+  const [payload, signature] = oauthCookie.split(';')[0].slice('gm_oauth='.length).split('.');
+  const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(payload, 'base64url')), gm: true })).toString('base64url');
+  await call(`/auth/callback?code=${admin}&state=${redirect.searchParams.get('state')}`, 400,
+    { headers: { cookie: `gm_oauth=${forged}.${signature}` } });
+  await discordLogin(other, true, undefined, 403);
+  sessions[gm] = await discordLogin(gm, true);
+  assert.match(sessions[gm].cookie, /^gm_session=[\w-]{43}$/);
+  sessions.restricted = await discordLogin(admin, true, admin);
+  const me = await call(`${ui}/me`, 200, { as: 'restricted' });
+  assert.deepEqual([me.id, me.admin], [admin, false]);
+  assert.deepEqual(await call(`${ui}/campaigns`, 200, { as: 'restricted' }), []);
+
+  sessions[admin] = await discordLogin(admin, false, 'restricted');
+  assert.match(sessions[admin].cookie, /^gm_session=[\w-]{43}$/);
+  assert.equal((await call(`${ui}/me`, 200, { as: admin })).admin, true);
+  const { id: ownId } = await post(201, { ...meta, gmId: admin, rule: futureRule });
+  sessions.restricted = await discordLogin(admin, true, admin);
+  assert.deepEqual((await call(`${ui}/campaigns`, 200, { as: 'restricted' })).map(row => row.id), [ownId]);
+  await call(c, 404, { as: 'restricted' });
+  await call(`${ui}/admin/processing`, 403, { as: 'restricted' });
+  await call(`${ui}/me`, 400, { as: 'restricted', method: 'PATCH', body: { timezone: 'UTC', admin: true } });
+  await call(`${ui}/me`, 200, { as: 'restricted', method: 'PATCH', body: { timezone: 'Asia/Tokyo' } });
+  await call(`${ui}/admin/processing?mode=admin`, 403, { as: 'restricted' });
+  const cookie = sessions.restricted.cookie;
+  assert.match(cookie, /^gm_session=gm\.[\w-]{43}$/);
+  for (const prefix of ['', 'GM.', 'gm.gm.'])
+    await call(`${ui}/me`, 401, { headers: { cookie: cookie.replace('gm.', prefix) } });
+  await call(`${ui}/logout`, 204, { as: 'restricted', method: 'POST' });
+  await call(`${ui}/me`, 401, { as: 'restricted' });
 });
