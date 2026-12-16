@@ -69,6 +69,8 @@ Contract: [openapi.yaml](openapi.yaml). `/api/ui` is a private browser API prote
 | `POST /processing/retries/claim` | `processing:write` | Atomically claim a superadmin's one-use retry; `204` when none is eligible |
 | `PATCH /campaigns/{id}/next-content` | `content:write` | Send current upcoming `slotId`, `number`, and `title` and/or `teaser`; switches/manual locks can make this a no-op |
 
+Set the optional **Title prefix** under **Campaign information**, even with processing or title automation off. Both `schedule:read` endpoints and the workflow response return it separately as `titlePrefix` (`""` when unset). Automation saves the submitted session title without adding the prefix. Clients format external headings as `[optional prefix] [campaign name] #[number]: [title]`, omitting the prefix and its following space when blank. Foundry uses `#N: Title`.
+
 Workers should record the returned attempt number and pass it back when reporting a result. An old result cannot replace a newer attempt. Send meaningful error text without secrets. **Processing** is the superadmin-only status, error and retry view. Workers are responsible for interpreting the configured processing mode, posting and delivery switches; independently configured next-content writes are enforced by this app.
 
 ## Tests

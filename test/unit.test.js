@@ -84,9 +84,9 @@ test('field switches and manual overrides are independent', () => {
     titlePrefix: 'Act I:',
     fixedTeaser: 'Bring dice.',
   };
-  const input = { title: 'Crossroads', teaser: 'TBA' };
+  const input = { title: 'Crossroads'.padEnd(160, '!'), teaser: 'TBA' };
   assert.deepEqual(automationPatch(config, { titleManual: true }, input), { teaser: 'Bring dice.' });
-  assert.deepEqual(automationPatch(config, { teaserManual: true }, input), { title: 'Act I: Crossroads' });
+  assert.deepEqual(automationPatch(config, { teaserManual: true }, input), { title: input.title });
   assert.deepEqual(
     automationPatch({ ...config, updateNextTitle: false, updateNextTeaser: false }, {}, input),
     {},

@@ -103,7 +103,8 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   assert.equal(revised.next[1].duration, 90);
   assert.equal(revised.next[1].id, two.id);
   const folder = '5 Friday - Blood Lords';
-  const fullSettings = { mode: 'full', obsidianFolder: folder, updateNextTitle: true, updateNextTeaser: true, fixedTeaser: 'Fixed', guildId: admin, schedulingChannelId: other };
+  const titlePrefix = 'Act I:';
+  const fullSettings = { mode: 'full', obsidianFolder: folder, titlePrefix, updateNextTitle: true, updateNextTeaser: true, fixedTeaser: 'Fixed', guildId: admin, schedulingChannelId: other };
   const beforeSettings = await call(c, 200, { as: admin });
   await call(c, 200, { as: admin, method: 'PATCH', body: { ...meta, status: 'active', settings: fullSettings } });
   const afterSettings = await call(c, 200, { as: admin });
@@ -126,11 +127,13 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   assert.equal(workflow.startNumber, 0);
   assert.equal(workflow.rules[0].pattern, 'biweekly');
   assert.equal(workflow.cast[0].characterName, 'GM');
-  const publicView = await call(`${api}/schedule`, 200, { key: reader.key });
-  assert.equal(publicView.routing.schedulingChannelId, other);
-  assert.equal(publicView.cast, undefined);
-  assert.equal(publicView.settings, undefined);
-  assert.equal(publicView.sessions[0].startsAt, one.startsAt);
+  assert.equal(workflow.titlePrefix, titlePrefix);
+  assert.equal(workflow.settings.titlePrefix, titlePrefix);
+  const [listed] = await call('/api/v1/schedule', 200, { key: reader.key });
+  assert.deepEqual(listed, { id, name: meta.name, titlePrefix, shortName: meta.shortName, system: meta.system, status: 'active', routing: { guildId: admin, schedulingChannelId: other } });
+  const { sessions: publicSessions, ...publicView } = await call(`${api}/schedule`, 200, { key: reader.key });
+  assert.deepEqual(publicView, listed);
+  assert.equal(publicSessions[0].startsAt, one.startsAt);
   const updated = await call(`${api}/next-content`, 200, { key: worker.key, method: 'PATCH', body: { slotId: one.id, number: 1, title: 'Ignored', teaser: 'Substituted' } });
   assert.deepEqual(updated.updated, ['teaser']);
   const current = (await call(c, 200, { as: gm })).next[0].content;
@@ -175,6 +178,7 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   const patch = (code, body) => call(secondPath, code, { as: admin, method: 'PATCH', body });
   const before = await read();
   assert.deepEqual([before.status, before.next[0].number, before.settings.obsidianFolder], ['active', 1, editFolder]);
+  assert.equal(before.settings.titlePrefix, '');
   await call(`${secondPath}/settings`, 409, { as: admin, method: 'PUT', body: { obsidianFolder: folder } });
   await call(`${secondPath}/settings`, 200, { as: admin, method: 'PUT', body: before.settings });
   const changes = { ...meta, name: 'Edited together', status: 'paused', startNumber: 4,

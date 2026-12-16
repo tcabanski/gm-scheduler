@@ -151,10 +151,8 @@ export async function reconcile(tx, campaign, now, { revise = false } = {}) {
 
 export function automationPatch(settings, current, submitted) {
   const result = {};
-  if (settings.updateNextTitle && !current.titleManual && submitted.title !== undefined) {
-    result.title = [settings.titlePrefix, submitted.title].filter(Boolean).join(' ');
-    if (result.title.length > 160) throw new HttpError(400, 'Prefixed title exceeds 160 characters');
-  }
+  if (settings.updateNextTitle && !current.titleManual && submitted.title !== undefined)
+    result.title = submitted.title;
   if (settings.updateNextTeaser && !current.teaserManual && submitted.teaser !== undefined)
     result.teaser = settings.fixedTeaser || submitted.teaser;
   return result;

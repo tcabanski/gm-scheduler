@@ -32,6 +32,8 @@ test(
       id,
       name: 'Fixture Vale',
       shortName: 'FV',
+      gmId: '123456789012345678',
+      settings: { mode: 'off', updateNextTitle: false, titlePrefix: 'Act I:' },
       system: 'Test system',
       description: 'Synthetic campaign.',
       status: 'active',
@@ -120,6 +122,9 @@ test(
     admin = true;
     await page.goto(base);
     await page.getByText('Create a campaign', { exact: true }).click();
+    const prefix = page.getByLabel('Title prefix', { exact: true });
+    assert.equal(await prefix.inputValue(), '');
+    assert.equal(await page.locator('details').filter({ has: page.getByText('Campaign information', { exact: true }) }).getByLabel('Title prefix').count(), 1);
     assert.equal(await page.getByLabel('Starting time').inputValue(), '18:00');
     const date = page.getByLabel('First session date');
     const zone = page.getByLabel('Campaign timezone');
@@ -159,7 +164,17 @@ test(
       page.getByRole('button', { name: 'Create campaign', exact: true }).click(),
     ]);
     assert.equal(create.postDataJSON().rule.honorsDst, false);
+    assert.equal(create.postDataJSON().settings.titlePrefix, '');
     await page.waitForURL(`**/campaigns/${id}`);
+    await page.getByRole('button', { name: 'Configure', exact: true }).click();
+    assert.equal(await prefix.inputValue(), 'Act I:');
+    await prefix.fill('Act II:');
+    const [edit] = await Promise.all([
+      page.waitForRequest((request) => request.url() === `${base}/api/ui/campaigns/${id}` && request.method() === 'PATCH'),
+      page.getByRole('button', { name: 'Save campaign', exact: true }).click(),
+    ]);
+    const { titlePrefix, mode, updateNextTitle } = edit.postDataJSON().settings;
+    assert.deepEqual([titlePrefix, mode, updateNextTitle], ['Act II:', 'off', false]);
 
     await page.unrouteAll();
     await page.goto(base);

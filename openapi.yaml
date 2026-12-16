@@ -227,10 +227,17 @@ components:
     OptionalDiscordId: {type: string, pattern: '^([0-9]{17,20})?$'}
     PublicCampaign:
       type: object
-      required: [id, name, shortName, system, status, routing]
+      required: [id, name, titlePrefix, shortName, system, status, routing]
       properties:
         id: {$ref: '#/components/schemas/Uuid'}
         name: {type: string}
+        titlePrefix:
+          type: string
+          default: ''
+          description: >-
+            Separate campaign prefix, not part of the stored session title.
+            Clients format external headings as [optional prefix] [campaign name] #[number]: [title],
+            omitting the prefix and its following space when blank. Foundry uses #N: Title.
         shortName: {type: string}
         system: {type: string}
         status: {type: string, enum: [setup, active, paused, ended]}

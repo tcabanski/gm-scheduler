@@ -193,6 +193,7 @@ export function workflowRoutes(router, db) {
   const publicCampaign = (c) => ({
     id: c.id,
     name: c.name,
+    titlePrefix: c.settings.titlePrefix ?? '',
     shortName: c.shortName,
     system: c.system,
     status: c.status,

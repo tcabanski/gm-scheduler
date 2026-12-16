@@ -154,7 +154,6 @@ export function CampaignForm({ campaign, save, api, bot }) {
   const [mode, setMode] = useState(s.mode ?? 'off');
   const [guild, setGuild] = useState(s.guildId ?? '');
   const [suggestions, setSuggestions] = useState(null);
-  const [nextTitle, setNextTitle] = useState(s.updateNextTitle ?? false);
   const [nextTeaser, setNextTeaser] = useState(s.updateNextTeaser ?? false);
   const [foundry, setFoundry] = useState(s.foundryPosting ?? false);
   const full = mode === 'full';
@@ -200,6 +199,14 @@ export function CampaignForm({ campaign, save, api, bot }) {
             </select>
           </Field>
         </div>
+        <Field
+          label="Title prefix"
+          name="titlePrefix"
+          maxLength={160}
+          defaultValue={s.titlePrefix}
+          aria-describedby="title-prefix-help"
+        />
+        <p id="title-prefix-help" className="quiet">Optional. Goes before the campaign name in external headings.</p>
         <Field label="Description">
           <textarea name="description" maxLength={5000} rows={3} defaultValue={campaign?.description} />
         </Field>
@@ -307,7 +314,7 @@ export function CampaignForm({ campaign, save, api, bot }) {
           </select>
         </Field>
         <fieldset className="fields">
-          <Check label="Update next title" name="updateNextTitle" checked={nextTitle} onChange={(e) => setNextTitle(e.target.checked)} />
+          <Check label="Update next title" name="updateNextTitle" checked={s.updateNextTitle} />
           <Check label="Update next teaser" name="updateNextTeaser" checked={nextTeaser} onChange={(e) => setNextTeaser(e.target.checked)} />
         </fieldset>
         {!full && <p className="quiet">Prep and notes delivery are available with full processing.</p>}
@@ -324,8 +331,6 @@ export function CampaignForm({ campaign, save, api, bot }) {
         </div>
       </Section>
       <Section title="Advanced options">
-        <p className="quiet">Enable next title or teaser updates in RPG processing to edit the corresponding option.</p>
-        <Field label="Title prefix" name="titlePrefix" maxLength={160} disabled={!nextTitle} defaultValue={s.titlePrefix} />
         <Field label="Fixed teaser">
           <textarea name="fixedTeaser" maxLength={4000} disabled={!nextTeaser} defaultValue={s.fixedTeaser} />
         </Field>
