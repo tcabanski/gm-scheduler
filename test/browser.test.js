@@ -33,7 +33,7 @@ test(
       name: 'Fixture Vale',
       shortName: 'FV',
       gmId: '123456789012345678',
-      settings: { mode: 'off', updateNextTitle: false, titlePrefix: 'Act I:' },
+      settings: { mode: 'off', updateNextTitle: false, titlePrefix: 'Act I:', foundryWorld: 'bloodlords' },
       system: 'Test system',
       description: 'Synthetic campaign.',
       status: 'active',
@@ -159,12 +159,19 @@ test(
     await page.getByLabel('Game system', { exact: true }).fill('Test system');
     await page.getByLabel('GM Discord ID', { exact: true }).fill('123456789012345678');
     await page.getByLabel('GM Discord handle', { exact: true }).fill('fixture-gm');
+    await page.getByText('Foundry', { exact: true }).click();
+    const world = page.getByLabel('Foundry world ID', { exact: true });
+    assert.equal(await world.isDisabled(), true);
+    await page.getByLabel('Foundry posting', { exact: true }).check();
+    await world.fill('bloodlords');
     const [create] = await Promise.all([
       page.waitForRequest((request) => request.url() === `${base}/api/ui/campaigns` && request.method() === 'POST'),
       page.getByRole('button', { name: 'Create campaign', exact: true }).click(),
     ]);
     assert.equal(create.postDataJSON().rule.honorsDst, false);
-    assert.equal(create.postDataJSON().settings.titlePrefix, '');
+    const createdSettings = create.postDataJSON().settings;
+    assert.equal(createdSettings.titlePrefix, '');
+    assert.equal(createdSettings.foundryWorld, 'bloodlords');
     await page.waitForURL(`**/campaigns/${id}`);
     await page.getByRole('button', { name: 'Configure', exact: true }).click();
     assert.equal(await prefix.inputValue(), 'Act I:');
@@ -173,8 +180,12 @@ test(
       page.waitForRequest((request) => request.url() === `${base}/api/ui/campaigns/${id}` && request.method() === 'PATCH'),
       page.getByRole('button', { name: 'Save campaign', exact: true }).click(),
     ]);
-    const { titlePrefix, mode, updateNextTitle } = edit.postDataJSON().settings;
-    assert.deepEqual([titlePrefix, mode, updateNextTitle], ['Act II:', 'off', false]);
+    const editedSettings = edit.postDataJSON().settings;
+    const { titlePrefix, mode, updateNextTitle, foundryPosting, foundryWorld } = editedSettings;
+    assert.deepEqual([titlePrefix, mode, updateNextTitle, foundryPosting, foundryWorld], ['Act II:', 'off', false, false, 'bloodlords']);
+    for (const settings of [createdSettings, editedSettings]) {
+      assert.ok(!Object.hasOwn(settings, 'driveFolder') && !Object.hasOwn(settings, 'foundryServer'));
+    }
 
     await page.unrouteAll();
     await page.goto(base);

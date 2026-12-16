@@ -88,8 +88,6 @@ export const settings = z.strictObject({
   titlePrefix: text(160).default(''),
   fixedTeaser: z.string().max(4000).default(''),
   obsidianFolder,
-  driveFolder: text(500).default(''),
-  foundryServer: text(300).default(''),
   foundryWorld: text(300).default(''),
   guildId: optionalId,
   schedulingChannelId: optionalId,
@@ -99,6 +97,10 @@ export const settings = z.strictObject({
   path: ['obsidianFolder'],
   message: 'Enter an Obsidian campaign folder for full processing',
 });
+export const settingsView = (stored) => {
+  const { driveFolder, foundryServer, ...current } = stored;
+  return current;
+};
 export const metadata = {
   name: name(120),
   shortName: name(32),

@@ -124,7 +124,7 @@ const channels = [
 ];
 const settingFields = [
   'mode', 'obsidianFolder', 'guildId', ...channels.map(([key]) => key),
-  'foundryServer', 'foundryWorld', 'titlePrefix', 'fixedTeaser', 'driveFolder',
+  'foundryWorld', 'titlePrefix', 'fixedTeaser',
 ];
 
 function Section({ title, children, open }) {
@@ -325,16 +325,20 @@ export function CampaignForm({ campaign, save, api, bot }) {
       </Section>
       <Section title="Foundry">
         <Check label="Foundry posting" name="foundryPosting" checked={foundry} onChange={(e) => setFoundry(e.target.checked)} />
-        <div className="fields">
-          <Field label="Foundry server reference" name="foundryServer" maxLength={300} disabled={!foundry} defaultValue={s.foundryServer} />
-          <Field label="Foundry world" name="foundryWorld" maxLength={300} disabled={!foundry} defaultValue={s.foundryWorld} />
-        </div>
+        <Field
+          label="Foundry world ID"
+          name="foundryWorld"
+          maxLength={300}
+          disabled={!foundry}
+          defaultValue={s.foundryWorld}
+          aria-describedby="foundry-world-help"
+        />
+        <p id="foundry-world-help" className="quiet">Use the internal ID (e.g. bloodlords), not the display name.</p>
       </Section>
       <Section title="Advanced options">
         <Field label="Fixed teaser">
           <textarea name="fixedTeaser" maxLength={4000} disabled={!nextTeaser} defaultValue={s.fixedTeaser} />
         </Field>
-        <Field label="Drive folder override" name="driveFolder" maxLength={500} disabled={mode === 'off'} defaultValue={s.driveFolder} />
       </Section>
     </Form>
   );

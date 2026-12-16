@@ -244,7 +244,7 @@ export function workflowRoutes(router, db) {
       fail(409, 'Invalid Obsidian folder in campaign settings');
     return {
       ...publicCampaign(c),
-      settings: c.settings,
+      settings: v.settingsView(c.settings),
       description: c.description,
       startNumber: c.startNumber,
       rules: await tx.rule.findMany({ where: { campaignId: c.id }, orderBy: { effective: 'desc' } }),

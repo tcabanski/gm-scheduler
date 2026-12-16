@@ -242,7 +242,7 @@ export function campaignRoutes(router, db) {
       next: next.map(view),
       ...(req.admin
         ? {
-            settings,
+            settings: v.settingsView(settings),
             gmId,
             canChangeStartNumber: await canChangeStartNumber(tx, c, now),
             rules: await tx.rule.findMany({ where: { campaignId: c.id }, orderBy: { effective: 'desc' } }),

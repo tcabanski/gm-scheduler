@@ -104,7 +104,7 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   assert.equal(revised.next[1].id, two.id);
   const folder = '5 Friday - Blood Lords';
   const titlePrefix = 'Act I:';
-  const fullSettings = { mode: 'full', obsidianFolder: folder, titlePrefix, updateNextTitle: true, updateNextTeaser: true, fixedTeaser: 'Fixed', guildId: admin, schedulingChannelId: other };
+  const fullSettings = { mode: 'full', obsidianFolder: folder, titlePrefix, updateNextTitle: true, updateNextTeaser: true, fixedTeaser: 'Fixed', foundryWorld: 'bloodlords', guildId: admin, schedulingChannelId: other };
   const beforeSettings = await call(c, 200, { as: admin });
   await call(c, 200, { as: admin, method: 'PATCH', body: { ...meta, status: 'active', settings: fullSettings } });
   const afterSettings = await call(c, 200, { as: admin });
@@ -123,7 +123,16 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   await call('/api/v1/campaigns', 403, { key: reader.key });
   const all = await call('/api/v1/campaigns', 200, { key: worker.key });
   assert.deepEqual(all.map(row => row.id), [id]);
+  const legacySettings = { ...afterSettings.settings, driveFolder: 'fixture-drive', foundryServer: 'fixture-foundry' };
+  await db.campaign.update({ where: { id }, data: { settings: legacySettings } });
+  const adminView = await call(c, 200, { as: admin });
+  assert.deepEqual(adminView.settings, afterSettings.settings);
   const workflow = await call(`${api}/workflow`, 200, { key: worker.key });
+  assert.deepEqual(workflow.settings, adminView.settings);
+  assert.equal(workflow.settings.foundryWorld, 'bloodlords');
+  assert.deepEqual((await db.campaign.findUnique({ where: { id } })).settings, legacySettings);
+  await call(c, 400, { as: admin, method: 'PATCH', body: { ...meta, status: 'active', settings: legacySettings } });
+  await call(c, 200, { as: admin, method: 'PATCH', body: { ...meta, status: 'active', settings: adminView.settings } });
   assert.equal(workflow.startNumber, 0);
   assert.equal(workflow.rules[0].pattern, 'biweekly');
   assert.equal(workflow.cast[0].characterName, 'GM');

@@ -249,7 +249,7 @@ components:
             schedulingChannelId: {$ref: '#/components/schemas/OptionalDiscordId'}
     Settings:
       type: object
-      required: [mode, updateNextTitle, updateNextTeaser, foundryPosting, prepDelivery, notesDelivery, titlePrefix, fixedTeaser, obsidianFolder, driveFolder, foundryServer, foundryWorld, guildId, schedulingChannelId, notesChannelId, recordingChannelId]
+      required: [mode, updateNextTitle, updateNextTeaser, foundryPosting, prepDelivery, notesDelivery, titlePrefix, fixedTeaser, obsidianFolder, foundryWorld, guildId, schedulingChannelId, notesChannelId, recordingChannelId]
       properties:
         mode: {type: string, enum: ['off', full, recording-cleanup-only]}
         updateNextTitle: {type: boolean}
@@ -260,9 +260,10 @@ components:
         titlePrefix: {type: string}
         fixedTeaser: {type: string}
         obsidianFolder: {type: string}
-        driveFolder: {type: string}
-        foundryServer: {type: string}
-        foundryWorld: {type: string}
+        foundryWorld:
+          type: string
+          description: Internal Foundry world ID, not the display name. May be blank.
+          example: bloodlords
         guildId: {$ref: '#/components/schemas/OptionalDiscordId'}
         schedulingChannelId: {$ref: '#/components/schemas/OptionalDiscordId'}
         notesChannelId: {$ref: '#/components/schemas/OptionalDiscordId'}
