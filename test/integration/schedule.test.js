@@ -34,10 +34,51 @@ test('slot pages partition dates, order correctly and expose only allowed action
   assert.deepEqual(older.rows.map(s => s.date), [d(-15), d(-22)]);
   assert.equal(older.more, false);
   const skipped = await page('type=skipped');
-  assert.deepEqual(skipped.rows.map(s => s.id), [next[2].id, next[0].id]);
+  assert.deepEqual(skipped.rows.map(s => s.id), [next[0].id, next[2].id]);
   assert.equal(skipped.more, false);
   assert.deepEqual(await page('type=skipped&offset=2'), { rows: [], more: false });
   for (const query of ['limit=0', 'limit=101', 'offset=-1', 'type=invalid']) await get(`/slots?${query}`, 400);
+});
+
+test('upcoming pages keep skips inline without losing playable dates or duplicating a page boundary', async t => {
+  const { get, skip } = await scheduled(t);
+  const { rows } = await get('/slots?limit=24');
+  for (const i of [0, 2, 6, 7, 20]) await skip(rows[i]);
+  const { upcoming, next } = await get();
+  const ids = list => list.map(row => row.id);
+  assert.deepEqual(ids(next), ids([rows[1], rows[3], rows[4], rows[5]]));
+  assert.deepEqual(ids(upcoming), ids(rows.slice(0, 6)));
+  const page = offset => get(`/slots?type=upcoming&inline=true&limit=12&offset=${offset}`);
+  const second = await page(4);
+  assert.ok(second.more);
+  assert.deepEqual(ids(second.rows), ids(rows.slice(6, 20)));
+  assert.deepEqual(ids((await page(16)).rows.slice(0, 4)), ids(rows.slice(20)));
+  assert.ok(second.rows[0].skipped && second.rows[0].canSkip);
+});
+
+test('a skipped final date remains visible even with no following session', async t => {
+  const { get, skip, d } = await scheduled(t, 362);
+  const { next: [last] } = await get();
+  assert.equal(last.date, d(362));
+  await skip(last);
+  const { upcoming, next } = await get();
+  assert.deepEqual(next, []);
+  assert.deepEqual(upcoming.map(s => [s.id, s.skipped, s.canSkip]), [[last.id, true, true]]);
+  assert.deepEqual(await get('/slots?offset=4&inline=true'), { rows: [], more: false });
+});
+
+test('skipped pages put the nearest future dates before recent and older history', async t => {
+  const { get, skip, db } = await scheduled(t, -22);
+  const [recent, old] = (await get('/slots?type=started')).rows;
+  const [soon, later] = (await get()).next;
+  await db.slot.updateMany({ where: { id: { in: [recent.id, old.id] } }, data: { skipped: true, number: null } });
+  await skip(later);
+  await skip(soon);
+  const page = offset => get(`/slots?type=skipped&limit=3&offset=${offset}`);
+  const first = await page(0), second = await page(3);
+  assert.deepEqual(first.rows.map(s => s.id), [soon.id, later.id, recent.id]);
+  assert.deepEqual(second.rows.map(s => s.id), [old.id]);
+  assert.ok(first.more && !second.more && !second.rows[0].canSkip);
 });
 
 test('rolling extension fills missing dates once and ignores archived campaigns', async t => {
@@ -102,4 +143,27 @@ test('Session 0 is unique, comes first, and never shifts Session 1', async t => 
   await add(3, 200);
   await add(4, 409);
   assert.deepEqual((await get()).next.map(s => s.number), [0, 1, 2, 3]);
+});
+
+test('restoration after another skip and an extra date uses the current numbering, not an undo log', async t => {
+  const { get, skip, patch, call, path, gm, d } = await scheduled(t, 2);
+  const [first, second, third] = (await get()).next;
+  await patch('/content/1', { title: 'Keep the new game' });
+  await skip(first);
+  await skip(second);
+  const extra = await call(`${path}/slots`, 200, {
+    as: gm, method: 'POST', body: { startsAt: `${d(1)}T14:00:00Z`, duration: 75 },
+  });
+  await patch('/content/2', { title: 'Changed plans', teaser: 'An unexpected return.' });
+  const preview = await get(`/slots/${first.id}/restore-preview`);
+  assert.deepEqual([preview.number, preview.from, preview.title], [2, third.startsAt, 'Changed plans']);
+  await call(`${path}/slots/${first.id}/skip`, 200, {
+    as: gm, method: 'PUT', body: { skipped: false, revision: preview.revision },
+  });
+  const { upcoming } = await get();
+  assert.deepEqual(upcoming.slice(0, 4).map(s => [s.id, s.number]), [
+    [extra.id, 1], [first.id, 2], [second.id, null], [third.id, 3],
+  ]);
+  assert.equal(upcoming[0].content.title, 'Keep the new game');
+  assert.equal(upcoming[1].content.teaser, 'An unexpected return.');
 });

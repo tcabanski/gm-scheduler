@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import * as v from './input.js';
-import { assertSkippable, horizon, localDate, locked, occurrences, reconcile, renumber } from './schedule.js';
+import { assertSkippable, horizon, localDate, locked, numbering, occurrences, reconcile, renumber } from './schedule.js';
 
 export const fail = (status, message) => {
   throw new v.HttpError(status, message);
@@ -64,6 +65,40 @@ const campaignSlotView = (c, now, row, latestId) => ({
   canEditSlot: c.status !== 'ended' && row.startsAt > now && !locked(row),
   canSkip: c.status !== 'ended' && !locked(row) && (row.startsAt > now || row.id === latestId),
 });
+
+// Offsets count playable sessions. A skipped date belongs to the page after the preceding playable date.
+async function upcomingPage(tx, where, now, offset, limit) {
+  const playable = await tx.slot.findMany({
+    where: { ...where, skipped: false, startsAt: { gt: now } },
+    orderBy: slotOrder,
+    skip: Math.max(0, offset - 1),
+    take: limit + 1 + (offset ? 1 : 0),
+    include: slotInclude,
+  });
+  const after = offset ? playable.shift()?.startsAt : now;
+  if (!after || (offset && !playable.length)) return { rows: [], more: false };
+  const more = playable.length > limit;
+  if (more) playable.pop();
+  // The last page also owns any trailing skipped dates, even if there are no playable dates at all.
+  const startsAt = more ? { gt: after, lte: playable.at(-1).startsAt } : { gt: after };
+  const skipped = await tx.slot.findMany({ where: { ...where, skipped: true, startsAt }, include: slotInclude });
+  return { rows: [...playable, ...skipped].sort((a, b) => a.startsAt - b.startsAt), more };
+}
+
+async function skippedPage(tx, where, now, offset, limit) {
+  const future = { ...where, skipped: true, startsAt: { gt: now } };
+  const rows = await tx.slot.findMany({
+    where: future, orderBy: slotOrder, skip: offset, take: limit + 1, include: slotInclude,
+  });
+  if (rows.length <= limit) {
+    const pastOffset = offset && !rows.length ? offset - await tx.slot.count({ where: future }) : 0;
+    rows.push(...await tx.slot.findMany({
+      where: { ...where, skipped: true, startsAt: { lte: now } },
+      orderBy: reverseSlotOrder, skip: pastOffset, take: limit + 1 - rows.length, include: slotInclude,
+    }));
+  }
+  return { rows: rows.slice(0, limit), more: rows.length > limit };
+}
 
 async function slotFocus(tx, c, now, around, latestId) {
   const target = v.uuid.safeParse(around);
@@ -238,6 +273,42 @@ const editable = (c) => {
   if (c.status === 'ended') fail(409, 'Campaign is archived');
 };
 
+async function restorePreview(tx, c, now, slot, slots) {
+  if (!slot.skipped) fail(409, 'Session is not skipped');
+  const restored = slots.map((s) => (s.id === slot.id ? { ...s, skipped: false } : s));
+  const plan = numbering(restored, c.startNumber, now, slot.id);
+  const number = plan.get(slot.id);
+  const current = new Map(
+    slots.filter((s) => !s.cancelled && s.number !== null).map((s) => [s.number, s.startsAt.toISOString()]),
+  );
+  const content = await tx.content.findUnique({
+    where: { campaignId_number: { campaignId: c.id, number } },
+    select: { title: true, teaser: true },
+  });
+  let shifted = 0;
+  const changes = [];
+  for (const s of slots) {
+    const next = plan.get(s.id);
+    if (next === s.number) continue;
+    const startsAt = s.startsAt.toISOString();
+    changes.push([s.date, startsAt, s.number, next]);
+    if (next !== number && current.has(next) && current.get(next) !== startsAt) shifted++;
+  }
+  const preview = {
+    number,
+    title: content?.title ?? '',
+    hasTeaser: Boolean(content?.teaser),
+    from: current.get(number) ?? null,
+    startsAt: slot.startsAt.toISOString(),
+    shifted,
+  };
+  changes.sort(([a], [b]) => a.localeCompare(b)); // Campaign dates are unique.
+  const revision = createHash('sha256')
+    .update(JSON.stringify([slot.id, preview, content?.teaser, changes]))
+    .digest('hex');
+  return { ...preview, revision };
+}
+
 export function campaignRoutes(router, db) {
   const route = (method, path, handler) =>
     router[method](`/campaigns/:id${path}`, async (req, res) => {
@@ -253,9 +324,9 @@ export function campaignRoutes(router, db) {
   const requireAdmin = (req) => {
     if (!req.admin) fail(403, 'Superadmin access required');
   };
-  const getSlot = async (req, tx, c) => {
+  const getSlot = async (req, tx, c, includeCancelled = false) => {
     const slot = await tx.slot.findFirst({
-      where: { id: v.parse(v.uuid, req.params.slot), campaignId: c.id, cancelled: false },
+      where: { id: v.parse(v.uuid, req.params.slot), campaignId: c.id, ...(includeCancelled ? {} : { cancelled: false }) },
     });
     if (!slot) fail(404, 'Session not found');
     return slot;
@@ -345,20 +416,17 @@ export function campaignRoutes(router, db) {
       orderBy: reverseSlotOrder,
       include: slotInclude,
     });
-    const next = await tx.slot.findMany({
-      where: { ...where, startsAt: { gt: now }, skipped: false },
-      orderBy: slotOrder,
-      take: 4,
-      include: slotInclude,
-    });
+    const { rows } = await upcomingPage(tx, where, now, 0, 4);
+    const view = (row) => campaignSlotView(c, now, row, latest?.id);
+    const upcoming = rows.map(view);
     const cast = await tx.castMember.findMany({ where: { campaignId: c.id }, orderBy: castOrder });
     const { settings, gmId, ...safe } = c;
-    const view = (row) => campaignSlotView(c, now, row, latest?.id);
     return {
       ...safe,
       cast,
       latest: latest && view(latest),
-      next: next.map(view),
+      next: upcoming.filter((row) => !row.skipped),
+      ...(upcoming.some((row) => row.skipped) && { upcoming }),
       ...(req.query.around !== undefined
         ? { focus: await slotFocus(tx, c, now, req.query.around, latest?.id) }
         : {}),
@@ -462,32 +530,28 @@ export function campaignRoutes(router, db) {
   route('get', '/slots', async (req, tx, c, now) => {
     const { offset, limit } = v.parse(pageSchema, req.query);
     const type = v.parse(z.enum(['upcoming', 'started', 'skipped']).default('upcoming'), req.query.type);
+    const inline = v.parse(z.enum(['true', 'false']).optional(), req.query.inline);
     if (c.status !== 'ended') await reconcile(tx, c, now);
     const where = { campaignId: c.id, cancelled: false };
+    const latest = await tx.slot.findFirst({
+      where: { ...where, startsAt: { lte: now } },
+      orderBy: reverseSlotOrder,
+      select: { id: true },
+    });
+    const view = (row) => campaignSlotView(c, now, row, latest?.id);
+    if (type === 'skipped' || (type === 'upcoming' && inline === 'true')) {
+      const page = type === 'skipped' ? skippedPage : upcomingPage;
+      const { rows, more } = await page(tx, where, now, offset, limit);
+      return { rows: rows.map(view), more };
+    }
     const slots = await tx.slot.findMany({
-      where: {
-        ...where,
-        ...(type === 'skipped'
-          ? { skipped: true }
-          : type === 'started'
-            ? { skipped: false, startsAt: { lte: now } }
-            : { skipped: false, startsAt: { gt: now } }),
-      },
+      where: { ...where, skipped: false, startsAt: type === 'started' ? { lte: now } : { gt: now } },
       orderBy: type === 'upcoming' ? slotOrder : reverseSlotOrder,
       skip: offset,
       take: limit + 1,
       include: slotInclude,
     });
-    const latest = await tx.slot.findFirst({
-      where: { ...where, startsAt: { lte: now } },
-      orderBy: reverseSlotOrder,
-    });
-    return {
-      rows: slots
-        .slice(0, limit)
-        .map((s) => campaignSlotView(c, now, s, latest?.id)),
-      more: slots.length > limit,
-    };
+    return { rows: slots.slice(0, limit).map(view), more: slots.length > limit };
   });
   route('post', '/slots', async (req, tx, c, now) => {
     editable(c);
@@ -572,12 +636,30 @@ export function campaignRoutes(router, db) {
     });
     return { ok: true };
   });
-  route('put', '/slots/:slot/skip', async (req, tx, c, now) => {
+  route('get', '/slots/:slot/restore-preview', async (req, tx, c, now) => {
     editable(c);
     const slot = await getSlot(req, tx, c);
-    const { skipped } = v.parse(z.strictObject({ skipped: z.boolean() }), req.body);
     const slots = await tx.slot.findMany({ where: { campaignId: c.id } });
     assertSkippable(slots, slot, now);
+    return restorePreview(tx, c, now, slot, slots);
+  });
+  route('put', '/slots/:slot/skip', async (req, tx, c, now) => {
+    editable(c);
+    const { skipped, revision } = v.parse(
+      z
+        .strictObject({ skipped: z.boolean(), revision: z.string().min(1).max(128).optional() })
+        .refine((body) => !body.skipped || body.revision === undefined, 'Revision is only valid for restoration'),
+      req.body,
+    );
+    const slot = await getSlot(req, tx, c, revision !== undefined);
+    const slots = await tx.slot.findMany({ where: { campaignId: c.id } });
+    assertSkippable(slots, slot, now);
+    if (
+      revision !== undefined &&
+      (!slot.skipped || revision !== (await restorePreview(tx, c, now, slot, slots)).revision)
+    ) {
+      fail(409, 'The schedule or session details changed.');
+    }
     if (slot.skipped !== skipped) {
       await tx.slot.update({ where: { id: slot.id }, data: { skipped } });
       await renumber(tx, c, now, slot.id);

@@ -1,8 +1,64 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Badge, Check, Field, Form, PageNav, State, Task, useLoad, utc, wall, when } from './common.jsx';
 import { CampaignForm, CastList } from './forms.jsx';
 
-function Session({ row, zone, save, editable, selected }) {
+function RestoreDialog({ zone, load, restore, close }) {
+  const dialog = useRef(null);
+  const heading = useId();
+  const [attempt, setAttempt] = useState(0);
+  const state = useLoad(async () => ({ attempt, preview: await load() }), [attempt]);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState(null);
+  const preview = state.value?.attempt === attempt ? state.value.preview : null;
+  const stale = failure?.status === 409;
+  useEffect(() => { dialog.current.showModal(); }, []);
+
+  async function submit() {
+    setSaving(true);
+    setFailure(null);
+    try {
+      await restore(preview.revision);
+      dialog.current?.close();
+    } catch (error) {
+      setFailure(error);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <dialog ref={dialog} className="restore-dialog panel" aria-labelledby={heading} onClose={close}
+      onCancel={(event) => { if (saving) event.preventDefault(); }}>
+      <h2 id={heading}>Restore session</h2>
+      {state.loading && <p role="status">Loading restore preview…</p>}
+      {preview && !stale && (
+        <>
+          <p><strong>Session {preview.number}{preview.title && `: ${preview.title}`}</strong></p>
+          <p>Restore to <time dateTime={preview.startsAt}>{when(preview.startsAt, zone, 'full')}</time> ({zone}).</p>
+          {preview.from && <p>Currently scheduled for <time dateTime={preview.from}>{when(preview.from, zone, 'full')}</time>.</p>}
+          {preview.hasTeaser && <p>The teaser moves with it.</p>}
+          {preview.shifted > 0 && <p>{preview.shifted} other numbered {preview.shifted === 1 ? 'session moves' : 'sessions move'} earlier.</p>}
+        </>
+      )}
+      {(state.error || failure) && <p role="alert" className="error">
+        {(state.error || failure).message}{stale && ' Refresh the preview before restoring.'}
+      </p>}
+      <div className="actions">
+        <button autoFocus disabled={saving} onClick={() => dialog.current.close()}>Cancel</button>
+        {state.error || stale ? (
+          <button onClick={() => { setFailure(null); setAttempt(attempt + 1); }}>Refresh preview</button>
+        ) : (
+          <button className="primary" disabled={!preview || saving} onClick={submit}>
+            {saving ? 'Restoring…' : 'Restore session'}
+          </button>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+function Session({ row, zone, save, loadRestore, editable, selected }) {
+  const [restoring, setRestoring] = useState(false);
   const local = wall(row.startsAt, zone);
   return (
     <article
@@ -14,15 +70,18 @@ function Session({ row, zone, save, editable, selected }) {
       {selected && <p className="eyebrow" id="calendar-selection">Selected from calendar</p>}
       <div className="session-top">
         <p className="eyebrow">
-          {row.skipped ? 'Skipped slot' : `Session ${row.number}`}
-          {row.extra && ' · Extra'}
+          {row.skipped ? 'Skipped' : `Session ${row.number}`}
+          {!row.skipped && row.extra && ' · Extra'}
         </p>
         <time dateTime={row.startsAt}>
-          {when(row.startsAt, zone, 'full')} · {row.duration} min
+          {when(row.startsAt, zone, 'full')}{!row.skipped && ` · ${row.duration} min`}
         </time>
+        {row.skipped && row.canSkip && (
+          <button className="subtle" onClick={() => setRestoring(true)}>Restore session</button>
+        )}
       </div>
-      <h3>{row.skipped ? 'No session' : row.content?.title || 'Untitled session'}</h3>
-      {row.content?.teaser && <p className="prose">{row.content.teaser}</p>}
+      {!row.skipped && <h3>{row.content?.title || 'Untitled session'}</h3>}
+      {!row.skipped && row.content?.teaser && <p className="prose">{row.content.teaser}</p>}
       {editable && !row.skipped && (
         <details>
           <summary>Edit title or teaser</summary>
@@ -82,52 +141,62 @@ function Session({ row, zone, save, editable, selected }) {
           </Form>
         </details>
       )}
-      {row.canSkip && (
+      {row.canSkip && !row.skipped && (
         <Task>
           {(run, busy) => (
             <button
               className="subtle"
               disabled={busy}
               onClick={() => {
-                if (row.skipped || confirm('Skip this slot and shift future session numbers?'))
-                  run(() => save(`/slots/${row.id}/skip`, 'PUT', { skipped: !row.skipped }));
+                if (confirm('Skip this session and shift future session numbers?'))
+                  run(() => save(`/slots/${row.id}/skip`, 'PUT', { skipped: true }));
               }}
             >
-              {row.skipped ? 'Undo skip' : 'Skip slot'}
+              Skip session
             </button>
           )}
         </Task>
       )}
+      {restoring && (
+        <RestoreDialog zone={zone} close={() => setRestoring(false)}
+          load={() => loadRestore(row.id)}
+          restore={(revision) => save(`/slots/${row.id}/skip`, 'PUT', { skipped: false, revision })} />
+      )}
     </article>
   );
 }
-function Browse({ type, path, api, version, session }) {
+function Browse({ type, path, api, version, session, shown }) {
   const [offset, setOffset] = useState(type === 'upcoming' ? 4 : 0);
   const size = 12;
   const state = useLoad(
-    () => api(`${path}/slots?type=${type}&offset=${offset}&limit=${size}`),
+    () => api(`${path}/slots?type=${type}&offset=${offset}&limit=${size}${type === 'upcoming' ? '&inline=true' : ''}`),
     [path, type, version, offset],
   );
   return (
     <State state={state}>
-      {({ rows, more }) => (
-        <>
-          <div className="stack">
-            {rows.length ? rows.map((row) => session(row)) : <p className="quiet">No sessions on this page.</p>}
-          </div>
-          <div className="actions">
-            <button
-              disabled={offset <= (type === 'upcoming' ? 4 : 0)}
-              onClick={() => setOffset(offset - size)}
-            >
-              Previous
-            </button>
-            <button disabled={!more} onClick={() => setOffset(offset + size)}>
-              Next page
-            </button>
-          </div>
-        </>
-      )}
+      {({ rows, more }) => {
+        const visible = rows.filter(({ id }) => !shown.has(id));
+        return (
+          <>
+            <div className="stack">
+              {visible.length ? visible.map((row) => session(row)) : (
+                <p className="quiet">{rows.length ? 'These dates are already shown above.' : 'No sessions on this page.'}</p>
+              )}
+            </div>
+            <div className="actions">
+              <button
+                disabled={offset <= (type === 'upcoming' ? 4 : 0)}
+                onClick={() => setOffset(offset - size)}
+              >
+                Previous
+              </button>
+              <button disabled={!more} onClick={() => setOffset(offset + size)}>
+                Next page
+              </button>
+            </div>
+          </>
+        );
+      }}
     </State>
   );
 }
@@ -191,10 +260,12 @@ function AuditList({ api, path, version, zone }) {
     </State>
   );
 }
-function FocusedSchedule({ focus, target, zone, scheduleUrl, session }) {
+function FocusedSchedule({ focus, target, zone, scheduleUrl, session, version }) {
   const selected = useRef(null);
   useEffect(() => {
     selected.current.focus({ preventScroll: true });
+  }, [version]);
+  useEffect(() => {
     selected.current.scrollIntoView({ block: 'center' });
   }, []);
   const heading = new Intl.DateTimeFormat(undefined, { dateStyle: 'long', timeZone: zone });
@@ -242,8 +313,10 @@ export function Campaign({ id, me, api, origin }) {
         const gm = campaign.cast.find((row) => row.isGm && !row.retired);
         const focus = around === null ? null : campaign.focus;
         const target = focus?.rows?.find((row) => row.id === around);
+        const upcoming = campaign.upcoming ?? campaign.next;
         const session = (row, selected) => (
-          <Session key={`${row.id}-${version}`} row={row} zone={zone} save={save} editable={editable} selected={selected} />
+          <Session key={`${row.id}-${version}`} row={row} zone={zone} save={save} editable={editable} selected={selected}
+            loadRestore={(slot) => api(`${path}/slots/${slot}/restore-preview`)} />
         );
         return (
           <>
@@ -271,7 +344,7 @@ export function Campaign({ id, me, api, origin }) {
             {tab === 'Schedule' && (
               <div className="stack">
                 {target ? (
-                  <FocusedSchedule focus={focus} target={target} zone={zone} scheduleUrl={scheduleUrl} session={session} />
+                  <FocusedSchedule focus={focus} target={target} zone={zone} scheduleUrl={scheduleUrl} session={session} version={version} />
                 ) : (
                   <>
                     {around !== null && (
@@ -291,8 +364,8 @@ export function Campaign({ id, me, api, origin }) {
                         <small>{zone}</small>
                       </div>
                       <div className="stack">
-                        {campaign.next.length ? (
-                          campaign.next.map((row) => session(row))
+                        {upcoming.length ? (
+                          upcoming.map((row) => session(row))
                         ) : (
                           <p className="quiet">No upcoming sessions.</p>
                         )}
@@ -321,6 +394,7 @@ export function Campaign({ id, me, api, origin }) {
                         api={api}
                         version={version}
                         session={session}
+                        shown={new Set([campaign.latest?.id, ...upcoming.map((row) => row.id)])}
                       />
                     )}
                   </>

@@ -95,7 +95,7 @@ async function fixture(t, { me = account(), routes = {}, locale = 'fr-FR', viewp
     if (url.pathname.startsWith(`${apiPrefix}/`)) {
       const key = `${request.method()} ${url.pathname.slice(apiPrefix.length)}`;
       const handler = handlers[key];
-      return route.fulfill((typeof handler === 'function' ? handler(request, url) : handler)
+      return route.fulfill((typeof handler === 'function' ? await handler(request, url) : handler)
         ?? error(404, `Unexpected fixture request: ${key}`));
     }
     const authPath = url.pathname.toLowerCase();
@@ -329,6 +329,100 @@ test('calendar navigation crosses years and stops at retained history and the la
   }
 });
 
+test('schedule interleaves skipped dates and browses playable offsets without duplicates', async t => {
+  const c = campaign();
+  const row = (id, startsAt) => ({ ...c.next[0], id, startsAt, skipped: true, number: null, canSkip: false, content: null });
+  const near = row('near', '2090-01-01T10:00:00Z');
+  const far = row('far', '2090-02-01T10:00:00Z');
+  const farther = row('farther', '2090-03-01T10:00:00Z');
+  const latest = row('latest', '2020-03-03T10:00:00Z');
+  const older = row('older', '2020-03-01T10:00:00Z');
+  const newer = row('newer', '2020-03-02T10:00:00Z');
+  c.latest = latest;
+  c.upcoming = [near, ...c.next];
+  const { page, base } = await fixture(t, { routes: {
+    [`GET ${campaignPath}`]: reply(c),
+    [`GET ${campaignPath}/slots`]: (_request, url) => {
+      const query = Object.fromEntries(url.searchParams);
+      if (query.type === 'skipped') {
+        assert.deepEqual(query, { type: 'skipped', offset: '0', limit: '12' });
+        return reply({ rows: [near, far, farther, latest, newer, older], more: false });
+      }
+      assert.deepEqual(query, { type: 'upcoming', limit: '12', inline: 'true', offset: query.offset });
+      if (query.offset === '4') return reply({ rows: [near, far], more: true });
+      assert.equal(query.offset, '16');
+      return reply({ rows: [farther], more: false });
+    },
+  } });
+  await page.goto(`${base}${campaignPath}`);
+  const cards = page.locator('article.session');
+  const dates = () => cards.locator('time').evaluateAll(times => times.map(time => time.dateTime));
+  const at = row => cards.filter({ has: page.locator(`time[datetime="${row.startsAt}"]`) });
+  await section(at(near), 'Skipped').waitFor();
+  assert.deepEqual(await dates(), [latest, near, ...c.next].map(row => row.startsAt));
+  assert.equal(await at(near).getByRole('heading').count(), 0);
+  assert.equal(await button(at(near), 'Restore session').count(), 0);
+  await button(page, 'Browse further').click();
+  await section(at(far), 'Skipped').waitFor();
+  assert.equal(await at(near).count(), 1);
+  await button(page, 'Next page').click();
+  await section(at(farther), 'Skipped').waitFor();
+  await button(page, 'Previous').click();
+  await section(at(far), 'Skipped').waitFor();
+  await button(page, 'Skipped slots').click();
+  await section(at(newer), 'Skipped').waitFor();
+  assert.deepEqual(await dates(), [latest, near, ...c.next, far, farther, newer, older].map(row => row.startsAt));
+});
+
+test('focused Session 0 restoration supports Escape and retry, then retains the selected date', async t => {
+  const campaignData = campaign();
+  const target = { ...campaignData.next[0], startsAt: '2027-01-05T04:00:00Z' };
+  let previews = 0;
+  let releasePreview;
+  const delayedPreview = new Promise(resolve => { releasePreview = resolve; });
+  const content = target.content;
+  Object.assign(target, { skipped: true, number: null, content: null });
+  const { page, base } = await fixture(t, { me: account({ admin: true, timezone: 'America/New_York' }), locale: 'en-US', routes: {
+    [`GET ${campaignPath}`]: () => reply({ ...campaignData, focus: { rows: [target], earlier: null, later: null } }),
+    [`GET ${slotPath}/restore-preview`]: async () => {
+      const attempt = ++previews;
+      if (attempt === 1) await delayedPreview;
+      if (attempt === 2) return error(503, 'Preview temporarily unavailable');
+      return reply({ number: 0, title: content.title, hasTeaser: false, from: null,
+        startsAt: target.startsAt, shifted: 0, revision: 'fixture-revision' });
+    },
+    [`PUT ${slotPath}/skip`]: request => {
+      assert.deepEqual(request.postDataJSON(), { skipped: false, revision: 'fixture-revision' });
+      Object.assign(target, { skipped: false, number: 0, content });
+      return reply({ ok: true });
+    },
+  } });
+  const focused = `${base}${campaignPath}?around=${slotId}&date=2027-01-04`;
+  await page.goto(focused);
+  const selected = page.getByRole('article').filter({ hasText: 'Selected from calendar' });
+  const restore = button(selected, 'Restore session');
+  const dialog = page.getByRole('dialog', { name: 'Restore session' });
+  const pending = page.waitForRequest(`${base}${apiPrefix}${slotPath}/restore-preview`);
+  await restore.click();
+  await pending;
+  await dialog.getByRole('status').filter({ hasText: 'Loading restore preview' }).waitFor();
+  assert.ok(await button(dialog, 'Restore session').isDisabled());
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  releasePreview();
+  await restore.click();
+  await dialog.getByRole('alert').filter({ hasText: 'Preview temporarily unavailable' }).waitFor();
+  await button(dialog, 'Refresh preview').click();
+  await section(dialog, 'Session 0: The Crossing').waitFor();
+  assert.match(await dialog.innerText(), /January 4, 2027.*11:00\s*PM.*America\/New_York/);
+  assert.doesNotMatch(await dialog.innerText(), /currently scheduled|teaser|earlier/i);
+  await button(dialog, 'Restore session').click();
+  await selected.getByRole('heading', { name: 'The Crossing' }).waitFor();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(page.url(), focused);
+  await page.waitForFunction(() => document.activeElement?.classList.contains('session-selected'));
+});
+
 test('calendar opens a focused schedule, keeps its week and reloads the focus after edits', async t => {
   const c = campaign();
   const target = Object.assign(c.next[0], { startsAt: '2027-01-05T04:00:00Z' });
@@ -373,7 +467,10 @@ test('calendar opens a focused schedule, keeps its week and reloads the focus af
   await page.getByRole('heading', { name: 'Sessions around January 4, 2027' }).waitFor();
   await page.waitForFunction(() => document.activeElement?.classList.contains('session-selected'));
   assert.ok(await page.getByText('Add an extra session date', { exact: true }).isVisible());
-  assert.deepEqual(await page.getByRole('article').getByRole('heading').allTextContents(), ['No session', 'The Crossing']);
+  assert.deepEqual(await page.getByRole('article').getByRole('heading').allTextContents(), ['The Crossing']);
+  const skipped = page.locator('article.skipped');
+  await section(skipped, 'Skipped').waitFor();
+  assert.equal(await button(skipped, 'Restore session').count(), 0);
   assert.equal(await page.getByRole('heading', { name: 'Upcoming sessions' }).count(), 0);
   assert.equal(await button(page, 'Browse further').count(), 0);
   assert.ok(await button(page, 'Later sessions').isDisabled());
@@ -385,7 +482,7 @@ test('calendar opens a focused schedule, keeps its week and reloads the focus af
   await open();
   await button(page, 'Earlier sessions').click();
   await page.waitForURL(focused(earlier.id));
-  await selected.getByRole('heading', { name: 'No session' }).waitFor();
+  await section(selected, 'Skipped').waitFor();
   assert.ok(await button(page, 'Earlier sessions').isDisabled());
   await button(page, 'Later sessions').click();
   await page.waitForURL(focused(slotId));
@@ -394,6 +491,7 @@ test('calendar opens a focused schedule, keeps its week and reloads the focus af
   await submit(page, 'PATCH', slotPath, () => button(form, 'Save').click());
   await selected.locator('time').filter({ hasText: '105 min' }).waitFor();
   assert.ok(await noOverflow(page));
+
   await button(page, 'Return to current schedule').click();
   await page.getByRole('heading', { name: 'Upcoming sessions' }).waitFor();
   assert.equal(new URL(page.url()).searchParams.has('around'), false);

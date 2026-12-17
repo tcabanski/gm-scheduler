@@ -92,6 +92,14 @@ test('GM pages through past and upcoming sessions and sees empty skip history', 
   assert.equal(await text(page, 'Session 17').count(), 0);
   await skipped.click();
   await visible(text(page, 'No sessions on this page.'));
+
+  await further.click();
+  const browsed = page.locator('article.session').filter({ has: text(page, 'Session 18') });
+  const startsAt = await browsed.locator('time').getAttribute('datetime');
+  const dateCard = page.locator('article.session').filter({ has: page.locator(`time[datetime="${startsAt}"]`) });
+  await confirmClick(page, button(browsed, 'Skip session'));
+  await visible(text(dateCard, 'Skipped'));
+  assert.equal(await dateCard.count(), 1);
 });
 
 test('GM edits title and teaser, skips and restores numbered content across reloads', async t => {
@@ -115,25 +123,50 @@ test('GM edits title and teaser, skips and restores numbered content across relo
   await visible(heading(target, title));
   await visible(target.locator('p.prose').filter({ hasText: teaser }));
   await visible(text(target, `Session ${slot.number}`));
-  await confirmClick(page, button(target, 'Skip slot'));
-  await visible(heading(target, 'No session'));
-  await visible(text(target, 'Skipped slot'));
+  await confirmClick(page, button(target, 'Skip session'));
+  await visible(text(target, 'Skipped'));
+  assert.equal(await target.getByRole('heading').count(), 0);
   await visible(heading(moved, title));
   await visible(text(moved, `Session ${slot.number}`));
 
   await page.reload();
   await visible(heading(moved, title));
-  await hidden(target);
+  await visible(text(target, 'Skipped'));
   await skipped.click();
-  await visible(heading(target, 'No session'));
-  await button(target, 'Undo skip').click();
+  await visible(text(page, 'These dates are already shown above.'));
+  assert.equal(await target.count(), 1);
+  const dialog = page.getByRole('dialog', { name: 'Restore session' });
+  const openRestore = async (sessionTitle) => {
+    await button(target, 'Restore session').click();
+    await visible(text(dialog, `Session ${slot.number}: ${sessionTitle}`));
+  };
+  await openRestore(title);
+  assert.deepEqual(await dialog.locator('time').evaluateAll(times => times.map(time => time.dateTime)),
+    [slot.startsAt, following.startsAt]);
+  await visible(text(dialog, 'The teaser moves with it.'));
+  await visible(dialog.getByText(/\d+ other numbered sessions? moves? earlier\./));
+  await button(dialog, 'Cancel').click();
+  await hidden(dialog);
+  await visible(text(target, 'Skipped'));
+
+  await openRestore(title);
+  const updatedTitle = 'Lanterns at the ferry';
+  const updatedTeaser = 'Meet at midnight instead.';
+  await call(`${path}/content/${slot.number}`, 200, {
+    as: gm, method: 'PATCH', body: { title: updatedTitle, teaser: updatedTeaser },
+  });
+  await button(dialog, 'Restore session').click();
+  await dialog.getByRole('alert').filter({ hasText: /Refresh the preview/i }).waitFor();
+  await button(dialog, 'Refresh preview').click();
+  await visible(text(dialog, `Session ${slot.number}: ${updatedTitle}`));
+  await button(dialog, 'Restore session').click();
   await visible(text(page, 'No sessions on this page.'));
   await page.reload();
-  await visible(heading(target, title));
-  await visible(target.locator('p.prose').filter({ hasText: teaser }));
+  await visible(heading(target, updatedTitle));
+  await visible(target.locator('p.prose').filter({ hasText: updatedTeaser }));
   await visible(text(target, `Session ${slot.number}`));
   await visible(text(moved, `Session ${following.number}`));
-  assert.equal(await heading(moved, title).count(), 0);
+  assert.equal(await heading(moved, updatedTitle).count(), 0);
 });
 
 test('GM adds and edits a companion and retires a player without losing history', async t => {

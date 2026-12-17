@@ -91,6 +91,7 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
     ['owner', 'PATCH', `${c}/slots/${slot.id}`, 200, { duration: 90 }],
     ['owner', 'PATCH', `${c}/content/${slot.number}`, 200, { title: 'Updated title' }],
     ['owner', 'PUT', `${c}/slots/${slot.id}/skip`, 200, { skipped: true }],
+    ['owner', 'GET', `${c}/slots/${slot.id}/restore-preview`, 200],
     ['admin', 'GET', lookup, 200],
     ['admin', 'GET', keys, 200],
     ['admin', 'POST', keys, 201, keyInput],

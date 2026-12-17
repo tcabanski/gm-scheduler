@@ -296,6 +296,21 @@ footer span,
 .skipped {
   border-style: dashed;
 }
+.session.skipped {
+  padding: 0.45rem clamp(0.85rem, 3vw, 1.35rem);
+  color: var(--muted);
+  background: transparent;
+}
+.session.skipped .session-top .eyebrow {
+  color: inherit;
+}
+.restore-dialog {
+  color: inherit;
+  width: min(32rem, calc(100% - 2rem));
+}
+.restore-dialog::backdrop {
+  background: #0009;
+}
 .card details {
   margin: 0.45rem 0;
 }
