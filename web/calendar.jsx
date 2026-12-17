@@ -6,6 +6,8 @@ import './calendar.css';
 const date = (value) => Temporal.PlainDate.from(value);
 const minute = 60_000;
 const clock = { hour: 'numeric', minute: '2-digit' };
+const zoned = (ms, zone) => Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(zone);
+const crossesOffset = (from, to, zone) => zoned(from, zone).offsetNanoseconds !== zoned(to, zone).offsetNanoseconds;
 const tickLabel = new Intl.DateTimeFormat(undefined, { hour: 'numeric', timeZone: 'UTC' });
 const session = (row) => row.number == null ? (row.skipped ? 'Skipped' : 'Unnumbered') : `Session ${row.number}`;
 const filters = ['skipped', 'paused', 'setup'];
@@ -32,7 +34,7 @@ function calendarDay(day, zone, rows) {
   const position = (ms) => {
     if (ms === start && midnight.hour === 0 && midnight.minute === 0) return 0;
     if (ms === end) return 1440;
-    const local = Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(zone);
+    const local = zoned(ms, zone);
     const wall = local.hour * 60 + local.minute + local.second / 60 + local.millisecond / 60_000;
     // Share the repeated hour between both occurrences so the fall-back timeline stays monotonic.
     if (repeated > 0) {
@@ -55,9 +57,13 @@ function calendarDay(day, zone, rows) {
 function SessionDialog({ row, zone, close }) {
   const dialog = useRef(null);
   useEffect(() => { dialog.current.showModal(); }, []);
-  const format = new Intl.DateTimeFormat(undefined, {
-    ...clock, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: zone, timeZoneName: 'shortOffset',
-  });
+  const options = { ...clock, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: zone };
+  const short = new Intl.DateTimeFormat(undefined, { ...options, timeZoneName: 'short' });
+  const zoneName = (ms) => short.formatToParts(ms).find((part) => part.type === 'timeZoneName')?.value;
+  const startName = zoneName(row.start);
+  const endName = zoneName(row.end);
+  const format = !startName || !endName || (startName === endName && crossesOffset(row.start, row.end, zone))
+    ? new Intl.DateTimeFormat(undefined, { ...options, timeZoneName: 'shortOffset' }) : short;
   return (
     <dialog ref={dialog} className="calendar-dialog panel" aria-labelledby="calendar-session" onClose={close}>
       <p className="eyebrow">{session(row)}</p>
@@ -124,7 +130,7 @@ function Timeline({ week, zone, included, open }) {
           if (lane === -1) lane = lanes.length;
           lanes[lane] = end;
           const notes = [...flags(row), from > row.start && 'continued', to < row.end && 'continues'].filter(Boolean).join(' · ');
-          const display = clockChange ? withOffset : time;
+          const display = crossesOffset(from, to, zone) ? withOffset : time;
           const range = `${display.format(from)}–${display.format(to)}`;
           const name = `${row.name} · ${session(row)}`;
           const description = [name, row.title, range, notes].filter(Boolean).join(' · ');

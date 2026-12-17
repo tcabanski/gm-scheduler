@@ -75,7 +75,7 @@ function adminCampaign() {
 const reply = (json, status = 200) => ({ json, status });
 const error = (status, message) => reply({ error: message }, status);
 
-async function fixture(t, { me = account(), routes = {}, viewport = { width: 390, height: 844 } } = {}) {
+async function fixture(t, { me = account(), routes = {}, locale = 'fr-FR', viewport = { width: 390, height: 844 } } = {}) {
   const staticDir = process.env.TEST_DIST || 'dist';
   const index = join(staticDir, 'index.html');
   assert.ok(existsSync(index), `Missing ${index}; provide a built UI via TEST_DIST or dist`);
@@ -85,7 +85,7 @@ async function fixture(t, { me = account(), routes = {}, viewport = { width: 390
   await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`;
   config.origin = base;
-  const page = await openPage(t, { viewport, locale: 'fr-FR', timezoneId: browserZone, serviceWorkers: 'block' });
+  const page = await openPage(t, { viewport, locale, timezoneId: browserZone, serviceWorkers: 'block' });
   const handlers = { 'GET /me': me ? reply(me) : error(401, 'Sign in with Discord'), ...routes };
   let oauthRedirect;
   await page.route('**/*', async (route) => {
@@ -184,9 +184,9 @@ const calendarWeek = {
   today: '2026-12-31', monday: '2026-12-28', minDate: '2024-10-15', maxDate: '2027-12-31',
 };
 
-async function openCalendar(t, handler, timezone = 'UTC') {
+async function openCalendar(t, handler, timezone = 'UTC', locale) {
   const { page, base } = await fixture(t, {
-    me: account({ admin: true, timezone }),
+    me: account({ admin: true, timezone }), locale,
     routes: { 'GET /admin/calendar': handler },
   });
   await page.goto(`${base}/admin/calendar`);
@@ -228,6 +228,12 @@ test('calendar separates campaign state from skipped games and stacks overlappin
   assert.ok((await page.getByRole('dialog').textContent()).includes(rows[0].title.trim()));
 });
 
+async function assertCalendarRange(card, expected) {
+  for (const value of [await card.locator('small').innerText(), await card.getAttribute('title'), await card.getAttribute('aria-label')]) {
+    assert.match(value, expected);
+  }
+}
+
 test('calendar splits overnight games and preserves both offsets during fall-back', async t => {
   const common = { campaignId, status: 'active', gm: 'fixture-gm', number: 1, title: '', teaser: '' };
   const page = await openCalendar(t, reply({
@@ -236,18 +242,42 @@ test('calendar splits overnight games and preserves both offsets during fall-bac
       { ...common, id: 'overnight', name: 'Midnight', startsAt: '2026-10-28T04:30:00Z', duration: 90 },
       { ...common, id: 'repeat', name: 'Clock tower', startsAt: '2026-11-01T06:30:00Z', duration: 60 },
     ],
-  }), 'America/Chicago');
+  }), 'America/Chicago', 'en-US');
   const night = page.getByRole('button').filter({ hasText: 'Midnight' });
   await night.first().waitFor();
   assert.equal(await night.count(), 2);
   assert.match(await night.first().innerText(), /continues/);
   assert.match(await night.last().innerText(), /continued/);
+  assert.equal(await page.locator('#calendar-2026-11-01').getByText('Clock change').count(), 1);
   const fold = page.getByRole('button').filter({ hasText: 'Clock tower' });
+  await assertCalendarRange(fold, /1:30.*[−-]5.*1:30.*[−-]6/);
   await fold.click();
   const details = page.getByRole('dialog');
-  assert.match(await details.innerText(), /01:30.*[−-]5.*01:30.*[−-]6/);
+  assert.match(await details.innerText(), /When · America\/Chicago/);
+  assert.match(await details.innerText(), /1:30.*CDT.*1:30.*CST/);
   await button(details, 'Close').click();
   await details.waitFor({ state: 'hidden' });
+});
+
+test('calendar adds offsets only to displayed intervals crossing spring-forward', async t => {
+  const common = { campaignId, status: 'active', gm: 'fixture-gm', number: 1, title: '', teaser: '' };
+  const page = await openCalendar(t, reply({
+    ...calendarWeek, monday: '2027-03-08', today: '2027-03-14',
+    rows: [
+      { ...common, id: 'spring', name: 'Spring game', startsAt: '2027-03-14T05:30:00Z', duration: 180 },
+      { ...common, id: 'morning', name: 'Morning game', startsAt: '2027-03-14T12:00:00Z', duration: 60 },
+      { ...common, id: 'noon', name: 'Noon game', startsAt: '2027-03-14T17:00:00Z', duration: 60 },
+    ],
+  }), 'America/Chicago');
+  const game = name => page.getByRole('button').filter({ hasText: name });
+  const spring = game('Spring game');
+  await spring.last().waitFor();
+  assert.equal(await spring.count(), 2);
+  await assertCalendarRange(spring.first(), /23:30–0?0:00 · continues$/);
+  await assertCalendarRange(spring.last(), /0?0:00.*[−-]6.*0?3:30.*[−-]5/);
+  await assertCalendarRange(game('Morning game'), /0?7:00–0?8:00(?:$| · )/);
+  await assertCalendarRange(game('Noon game'), /12:00–13:00(?:$| · )/);
+  assert.equal(await page.locator('#calendar-2027-03-14').getByText('Clock change').count(), 1);
 });
 
 test('calendar navigation crosses years and stops at retained history and the last generated week', async t => {
