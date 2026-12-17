@@ -97,6 +97,7 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
     ['admin', 'POST', `${keys}/${key.id}/rotate`, 201],
     ['admin', 'DELETE', `${keys}/${deleteKey.id}`, 204],
     ['admin', 'GET', processing, 200],
+    ['admin', 'GET', `${ui}/admin/calendar`, 200],
     ['admin', 'POST', `${processing}/${latest.id}/retry`, 200],
     ['session', 'POST', `${ui}/logout`, 204],
   ];

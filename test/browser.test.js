@@ -180,6 +180,110 @@ function assertNoLegacySettings(settings) {
   assert.ok(!Object.hasOwn(settings, 'driveFolder') && !Object.hasOwn(settings, 'foundryServer'));
 }
 
+const calendarWeek = {
+  today: '2026-12-31', monday: '2026-12-28', minDate: '2024-10-15', maxDate: '2027-12-31',
+};
+
+async function openCalendar(t, handler, timezone = 'UTC') {
+  const { page, base } = await fixture(t, {
+    me: account({ admin: true, timezone }),
+    routes: { 'GET /admin/calendar': handler },
+  });
+  await page.goto(`${base}/admin/calendar`);
+  return page;
+}
+
+test('calendar separates campaign state from skipped games and stacks overlapping sessions', async t => {
+  const item = {
+    campaignId, gm: 'fixture-gm', startsAt: '2026-12-30T18:00:00Z', duration: 210, number: 1,
+    title: '', teaser: '', skipped: false, extra: false, status: 'active',
+  };
+  const rows = [
+    { name: 'First game', title: 'Beyond the horizon '.repeat(10) },
+    { name: 'Second game', startsAt: '2026-12-30T18:15:00Z', extra: true },
+    { name: 'Old game', status: 'ended' },
+    { name: 'Sleeping game', status: 'paused' },
+    { name: 'New game', status: 'setup' },
+    { name: 'Missed game', skipped: true, number: null },
+  ].map((row, i) => ({ ...item, ...row, id: String(i) }));
+  const page = await openCalendar(t, reply({ ...calendarWeek, rows }));
+  const game = name => page.getByRole('button').filter({ hasText: name });
+  await game('First game').waitFor();
+  await game('Old game').waitFor();
+  for (const [filter, name] of [[/paused/i, 'Sleeping game'], [/setup/i, 'New game'], [/skipped/i, 'Missed game']]) {
+    assert.equal(await game(name).count(), 0);
+    const check = page.getByRole('checkbox', { name: filter });
+    await check.check();
+    await game(name).waitFor();
+    await check.uncheck();
+    assert.equal(await game(name).count(), 0);
+  }
+  for (const width of [320, 550, 815, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await noOverflow(page), `Calendar overflow at ${width}`);
+    const a = await game('First game').boundingBox(), b = await game('Second game').boundingBox();
+    assert.ok(a.y + a.height <= b.y || b.y + b.height <= a.y);
+  }
+  await game('First game').click();
+  assert.ok((await page.getByRole('dialog').textContent()).includes(rows[0].title.trim()));
+});
+
+test('calendar splits overnight games and preserves both offsets during fall-back', async t => {
+  const common = { campaignId, status: 'active', gm: 'fixture-gm', number: 1, title: '', teaser: '' };
+  const page = await openCalendar(t, reply({
+    ...calendarWeek, monday: '2026-10-26', today: '2026-11-01',
+    rows: [
+      { ...common, id: 'overnight', name: 'Midnight', startsAt: '2026-10-28T04:30:00Z', duration: 90 },
+      { ...common, id: 'repeat', name: 'Clock tower', startsAt: '2026-11-01T06:30:00Z', duration: 60 },
+    ],
+  }), 'America/Chicago');
+  const night = page.getByRole('button').filter({ hasText: 'Midnight' });
+  await night.first().waitFor();
+  assert.equal(await night.count(), 2);
+  assert.match(await night.first().innerText(), /continues/);
+  assert.match(await night.last().innerText(), /continued/);
+  const fold = page.getByRole('button').filter({ hasText: 'Clock tower' });
+  await fold.click();
+  const details = page.getByRole('dialog');
+  assert.match(await details.innerText(), /01:30.*[−-]5.*01:30.*[−-]6/);
+  await button(details, 'Close').click();
+  await details.waitFor({ state: 'hidden' });
+});
+
+test('calendar navigation crosses years and stops at retained history and the last generated week', async t => {
+  const page = await openCalendar(t, (_req, url) => {
+    const anchor = url.searchParams.get('date') || calendarWeek.today;
+    const day = new Date(`${anchor}T00:00:00Z`);
+    day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
+    return reply({ ...calendarWeek, monday: day.toISOString().slice(0, 10), rows: [] });
+  });
+  const displayed = date => page.locator(`time[datetime="${date}"]`).waitFor();
+  await displayed('2026-12-28');
+  await button(page, 'Next week').click();
+  await displayed('2027-01-04');
+  await button(page, 'Previous week').click();
+  await displayed('2026-12-28');
+  const year = page.getByRole('combobox', { name: 'Year' });
+  const month = page.getByRole('combobox', { name: 'Month' });
+  await year.selectOption('2024');
+  await displayed('2024-12-01');
+  await month.selectOption('10');
+  await displayed(calendarWeek.minDate);
+  assert.ok(await button(page, 'Previous week').isDisabled());
+  assert.ok(await month.locator('option[value="9"]').isDisabled());
+  await year.selectOption('2027');
+  await displayed('2027-10-01');
+  await month.selectOption('12');
+  await displayed('2027-12-01');
+  for (const day of ['06', '13', '20', '27']) {
+    await button(page, 'Next week').click();
+    await displayed(`2027-12-${day}`);
+  }
+  assert.ok(await button(page, 'Next week').isDisabled());
+  await button(page, 'This week').click();
+  await displayed(calendarWeek.today);
+});
+
 test('dashboard saves the account timezone and uses it on campaign pages', async (t) => {
   const me = account();
   const { id, name, shortName, system, description, status, next: [slot] } = campaign();

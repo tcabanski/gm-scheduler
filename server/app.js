@@ -67,7 +67,7 @@ export function makeApp(db, config, { staticDir = 'dist' } = {}) {
   app.use(['/api', '/auth'], (req, res) => fail(404, 'Route not found'));
   if (staticDir) {
     app.use(express.static(resolve(staticDir), { cacheControl: false }));
-    app.get(['/', '/campaigns/:id', '/admin/keys', '/admin/processing'], sendIndex);
+    app.get(['/', '/campaigns/:id', '/admin/keys', '/admin/processing', '/admin/calendar'], sendIndex);
   }
   app.use((req, res) => fail(404, 'Page not found'));
   app.use((err, req, res, next) => {

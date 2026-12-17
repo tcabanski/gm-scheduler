@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { Temporal as T } from '@js-temporal/polyfill';
 import * as v from './input.js';
 import { digest, token } from './auth.js';
 import { adminOnly, audit, campaignTx, fail, slotOrder, slotView } from './campaigns.js';
-import { automationPatch, reconcile } from './schedule.js';
+import { automationPatch, horizon, localDate, reconcile } from './schedule.js';
 
 const keyInput = z.strictObject({
   label: v.name(100),
@@ -61,6 +62,69 @@ async function begin(tx, c, s, actor, now, retry) {
 }
 export function adminRoutes(router, db, config) {
   router.use('/admin', adminOnly);
+  router.get('/admin/calendar', async (req, res) => {
+    const zone = req.session.account.timezone;
+    const now = new Date();
+    const today = localDate(now, zone);
+    const maxDate = horizon(now, zone);
+    const anchor = v.parse(z.iso.date().optional(), req.query.date) ?? today;
+    if (anchor > maxDate) fail(400, 'Calendar date out of bounds');
+
+    // Archiving stops expansion but leaves previously generated future dates in storage.
+    const archived = await db.campaign.findMany({
+      where: { status: 'ended' },
+      select: {
+        id: true,
+        audit: {
+          where: { action: 'campaign.updated', detail: { path: ['status'], equals: 'ended' } },
+          orderBy: { at: 'asc' }, take: 1, select: { at: true },
+        },
+      },
+    });
+    const where = {
+      cancelled: false,
+      OR: [
+        { campaign: { status: { not: 'ended' } } },
+        ...archived.map(({ id, audit }) => ({ campaignId: id, startsAt: { lte: audit[0]?.at ?? now } })),
+      ],
+    };
+    const first = await db.slot.findFirst({ where, orderBy: slotOrder, select: { startsAt: true } });
+    const earliest = first ? localDate(first.startsAt, zone) : today;
+    const minDate = earliest < today ? earliest : today;
+    if (anchor < minDate) fail(400, 'Calendar date out of bounds');
+
+    const day = T.PlainDate.from(anchor);
+    const monday = day.subtract({ days: day.dayOfWeek - 1 });
+    const startOfDay = (date) => date.toZonedDateTime(zone).epochMilliseconds;
+    const start = startOfDay(monday);
+    const horizonEnd = startOfDay(T.PlainDate.from(maxDate).add({ days: 1 }));
+    const end = Math.min(startOfDay(monday.add({ days: 7 })), horizonEnd);
+    const minute = 60_000;
+    // Include overnight sessions from the preceding 24 hours (maximum slot duration).
+    const slots = await db.slot.findMany({
+      where: { ...where, startsAt: { gt: new Date(start - 1440 * minute), lt: new Date(end) } },
+      orderBy: [...slotOrder, { id: 'asc' }],
+      select: {
+        id: true, campaignId: true, startsAt: true, duration: true, number: true, skipped: true, extra: true,
+        content: { select: { title: true, teaser: true } },
+        campaign: { select: {
+          name: true, status: true, gmId: true,
+          cast: { where: { isGm: true, retired: false }, take: 1, select: { discordName: true } },
+        } },
+      },
+    });
+    const rows = slots
+      .filter((s) => +s.startsAt + s.duration * minute > start)
+      .map(({ campaign, content, ...slot }) => ({
+        ...slot,
+        name: campaign.name,
+        status: campaign.status,
+        gm: campaign.cast[0]?.discordName ?? campaign.gmId,
+        title: content?.title ?? '',
+        teaser: content?.teaser ?? '',
+      }));
+    res.json({ today, minDate, maxDate, monday: monday.toString(), rows });
+  });
   router.get('/admin/discord-channels/:guild', async (req, res) => {
     const guild = v.parse(v.snowflake, req.params.guild);
     if (!config.botToken) fail(404, 'Bot lookup is not configured; enter channel IDs manually');

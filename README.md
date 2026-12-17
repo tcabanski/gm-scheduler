@@ -59,6 +59,12 @@ The signed-in header shows `v0.1.0`, `v0.1.1`, `v0.1.2`, and so on. The first tw
 - Title/teaser belong to the session number; time/duration overrides belong to the calendar slot. Skipping and restoring move numbers transactionally without moving their content. Only an unprocessed future slot or the latest started slot can change its skipped state. A future slot's time edit may not change its date in either the profile or slot timezone. Extra dates are future-only and one slot per campaign local date. Start numbering at 0, or for a campaign starting at 1 insert an explicit Session 0 before all numbered sessions. Started numbered history and attempted processing are protected from renumbering.
 - Manual title and teaser edits lock each field independently against automation. Type notes intended for players into title/teaser only; **schedule readers see those strings**, so do not put personal data there.
 
+### Weekly calendar
+
+**Calendar** (`/admin/calendar`) is read-only and available only to superadmins, not in GM-only mode. Weeks run Monday–Sunday in your profile timezone. Use **Previous week** and **Next week** for adjacent weeks, the month and year selectors to jump to the first available day of a month, or **This week** to return. Navigation runs from the earliest retained occurrence (or today if earlier) through twelve months ahead. That forward limit does not expire old sessions.
+
+The default view shows active campaigns and past sessions of archived campaigns. Paused, setup and skipped sessions have separate opt-in filters. Cancelled occurrences and unplayed future dates of archived campaigns are excluded. Select a session for its title, teaser, GM, timing and a link to the campaign. The calendar reads stored occurrences, including extra games and time changes; it never changes a schedule or contacts an external calendar.
+
 ## External API
 
 Contract: [openapi.yaml](openapi.yaml). `/api/ui` is a private browser API protected by server-side sessions, exact origin checks and a CSRF token. Use `/api/v1` for clients. Superadmins issue, rotate, and revoke scoped keys from **API keys**. The plaintext appears once; store it securely. `Authorization: Bearer <key>` is required. Keys are installation-wide within their scopes; do not give a public schedule client a workflow key.

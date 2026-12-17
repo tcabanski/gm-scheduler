@@ -16,6 +16,7 @@ import {
 } from './common.jsx';
 import { CampaignForm, ZoneList } from './forms.jsx';
 import { Campaign } from './campaign.jsx';
+import { Calendar } from './calendar.jsx';
 import './style.css';
 
 function Dashboard({ api, me }) {
@@ -318,6 +319,7 @@ function SignedIn({ initial }) {
             <a href="/">Campaigns</a>
             {me.admin && (
               <>
+                <a href="/admin/calendar" aria-current={route === '/admin/calendar' ? 'page' : undefined}>Calendar</a>
                 <a href="/admin/processing">Processing</a>
                 <a href="/admin/keys">API keys</a>
               </>
@@ -369,6 +371,8 @@ function SignedIn({ initial }) {
           <p role="alert">Superadmin access required.</p>
         ) : route === '/admin/keys' ? (
           <Keys api={api} me={me} />
+        ) : route === '/admin/calendar' ? (
+          <Calendar api={api} key={me.timezone} zone={me.timezone} />
         ) : route === '/admin/processing' ? (
           <Processing api={api} me={me} />
         ) : (

@@ -63,7 +63,8 @@ test('GM dashboard, campaign and direct links enforce assignment and hide admin 
   await call(`${path}/settings`, 403, { as: gm, method: 'PUT', body: { mode: 'off' } });
   await call(`${ui}/campaigns/${privateId}`, 404, { as: gm });
 
-  for (const route of ['/admin/keys', '/admin/processing']) {
+  assert.equal(await page.getByRole('link', { name: 'Calendar', exact: true }).count(), 0);
+  for (const route of ['/admin/keys', '/admin/processing', '/admin/calendar']) {
     await page.goto(`${base}${route}`);
     assert.equal(await page.getByRole('alert').innerText(), 'Superadmin access required.');
   }
@@ -214,6 +215,46 @@ test('admin creates a campaign and saves integration settings through Configure'
   assert.equal(gmView.name, name);
   assert.equal(Object.hasOwn(gmView, 'settings'), false);
   await call(`${ui}${campaignUrl.pathname}/audit`, 403, { as: gm });
+});
+
+test('admin calendar shows the saved timezone, session titles, details and campaign link', async t => {
+  const { base, admin, sessions, login, call, ui, meta, firstRule, d, post } =
+    await fixture(t, { staticDir: process.env.TEST_DIST || 'dist' });
+  await login(admin);
+  const rule = { ...firstRule, firstDate: d(0), effective: d(0), localTime: '18:30', pattern: 'manual' };
+  const { id } = await post(201, { ...meta, status: 'active', rule, startNumber: 0 });
+  const title = 'The Blood Moon', teaser = 'Bring silver.';
+  await call(`${ui}/campaigns/${id}/content/0`, 200, {
+    as: admin, method: 'PATCH', body: { title, teaser },
+  });
+  const page = await signedInPage(t, base, sessions[admin].cookie);
+  await page.goto(base);
+  const calendar = page.getByRole('link', { name: 'Calendar', exact: true });
+  await visible(heading(page, meta.name));
+  assert.equal(await calendar.count(), 1);
+  await calendar.click();
+  const game = page.getByRole('button').filter({ hasText: title });
+  await visible(game);
+  assert.match(await game.innerText(), /6:30\s*PM/i);
+  assert.match(await game.innerText(), /Session 0/);
+  await game.click();
+  const details = page.getByRole('dialog');
+  for (const value of [meta.name, title, teaser, meta.gmName, 'UTC'])
+    assert.ok((await details.innerText()).includes(value), value);
+  await page.keyboard.press('Escape');
+  await hidden(details);
+  await page.locator('details.profile summary').click();
+  await field(page, 'Your IANA timezone').fill('Europe/Paris');
+  await button(page, 'Save timezone').click();
+  const parisTime = new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric', minute: '2-digit', timeZone: 'Europe/Paris',
+  }).format(new Date(`${d(0)}T18:30:00Z`));
+  await visible(game.filter({ hasText: parisTime }));
+  await page.locator('details.profile summary').click();
+  await game.click();
+  await details.getByRole('link', { name: 'Open campaign' }).click();
+  await visible(heading(page, meta.name));
+  assert.equal(new URL(page.url()).pathname, `/campaigns/${id}`);
 });
 
 async function adminCampaign(t) {
