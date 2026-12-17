@@ -22,8 +22,8 @@ test(
     t.after(() => browser.close());
     const page = await browser.newPage({
       viewport: { width: 390, height: 844 },
-      locale: 'en-US',
-      timezoneId: 'Asia/Tokyo',
+      locale: 'fr-FR',
+      timezoneId: 'Pacific/Pago_Pago',
     });
     const errors = [];
     page.on('pageerror', (err) => errors.push(err.message));
@@ -76,7 +76,10 @@ test(
           handle: 'fixture-gm',
         };
       if (url.pathname === '/api/ui/campaigns')
-        json = route.request().method() === 'POST' ? { id } : [{ ...c, gm: 'fixture-gm', next: row }];
+        json = route.request().method() === 'POST' ? { id } : [
+          { ...c, gm: 'fixture-gm', next: row, recurrence: 'Friday · Every 2 weeks' },
+          { ...c, id: 'manual', name: 'Manual campaign', gm: 'fixture-gm', recurrence: 'No fixed schedule' },
+        ];
       if (url.pathname === `/api/ui/campaigns/${id}`) json = { ...c, latest: null, next: [row] };
       if (url.pathname === `/api/ui/campaigns/${id}/audit`)
         json = { rows: [{ id: 'fixture-audit', action: 'campaign.created', actor: accountId, at: row.startsAt, detail: {} }], more: false };
@@ -104,8 +107,15 @@ test(
     const label = await buildLabel.innerText();
     const series = pkg.version.split('.').slice(0, 2).join('.');
     assert.match(label, new RegExp(`^v${RegExp.escape(series)}\\.(0|[1-9]\\d*)$`));
-    await page.getByRole('link', { name: /Fixture Vale/ }).click();
+    const card = page.getByRole('link', { name: /Fixture Vale/ });
+    assert.match(await card.innerText(), /GM fixture-gm\s+Friday · Every 2 weeks\s+NEXT SESSION/);
+    assert.match(await card.locator('time').innerText(), /lundi.*19:00/);
+    const manual = page.getByRole('link', { name: /Manual campaign/ });
+    assert.match(await manual.innerText(), /No fixed schedule\s+NEXT SESSION\s+Nothing scheduled/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await card.click();
     await page.getByRole('heading', { name: 'The Crossing' }).waitFor();
+    assert.match(await page.locator('time').innerText(), /lundi.*19:00/);
     assert.equal(await buildLabel.innerText(), label);
     assert.equal(await page.getByRole('button', { name: 'Configure' }).count(), 0);
     const auditTab = page.getByRole('button', { name: 'Audit', exact: true });
@@ -223,6 +233,7 @@ test(
     await page.waitForURL(`**/campaigns/${id}`);
     await auditTab.click();
     await page.getByText('Campaign created', { exact: true }).waitFor();
+    assert.doesNotMatch(await page.locator('time').innerText(), /lundi/);
     await page.getByRole('button', { name: 'Configure', exact: true }).click();
     await page.getByText('Scheduling', { exact: true }).click();
     const startNumber = page.getByLabel('Starting session number', { exact: true });
@@ -257,7 +268,7 @@ test(
     await page.goto(base);
     const signIn = page.getByRole('link', { name: 'Sign in with Discord' });
     await signIn.waitFor();
-    assert.equal(await signIn.getAttribute('href'), '/auth/login?tz=Asia%2FTokyo');
+    assert.equal(await signIn.getAttribute('href'), '/auth/login?tz=Pacific%2FPago_Pago');
     assert.deepEqual(errors, []);
   },
 );

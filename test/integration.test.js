@@ -63,6 +63,8 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   const today = Temporal.Now.plainDateISO('UTC');
   const d = n => today.add({ days: n }).toString();
   const ui = '/api/ui';
+  const weekday = date => new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' }).format(new Date(date));
+  const card = async (id, as = gm) => (await call(`${ui}/campaigns`, 200, { as })).find(row => row.id === id);
   const firstRule = { effective: d(-1), firstDate: d(-1), localTime: '09:00', timezone: 'UTC', honorsDst: true, duration: 120, pattern: 'weekly' };
   const meta = { name: 'Fixture campaign', shortName: 'FC', system: 'Fixture system', description: 'Synthetic content', gmId: gm, gmName: 'same-handle' };
   await call(`${ui}/campaigns`, 403, { as: admin, method: 'POST', body: {}, headers: { 'x-csrf-token': '' } });
@@ -110,12 +112,20 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   await call(`${c}/slots/${one.id}/skip`, 200, { as: gm, method: 'PUT', body: { skipped: true } });
   const moved = (await call(c, 200, { as: gm })).next[0];
   assert.deepEqual([moved.id, moved.number, moved.duration, moved.content.title], [two.id, 1, 90, 'Manual title']);
+  const skippedCard = await card(id);
+  assert.equal(skippedCard.next.id, two.id);
+  assert.equal(skippedCard.recurrence, `${weekday(firstRule.firstDate)} · Weekly`);
+  for (const as of [gm, admin]) {
+    assert.deepEqual(Object.keys(await card(id, as)).sort(),
+      ['description', 'gm', 'id', 'name', 'next', 'recurrence', 'shortName', 'status', 'system']);
+  }
   await call(`${c}/slots/${one.id}/skip`, 200, { as: gm, method: 'PUT', body: { skipped: false } });
   await call(`${c}/rule`, 200, { as: admin, method: 'PUT', body: { ...firstRule, effective: d(7), firstDate: d(13), duration: 150, pattern: 'biweekly' } });
   const revised = await call(c, 200, { as: gm });
   assert.equal(revised.latest.id, gmView.latest.id);
   assert.equal(revised.next[1].duration, 90);
   assert.equal(revised.next[1].id, two.id);
+  assert.equal((await card(id)).recurrence, `${weekday(firstRule.firstDate)} · Weekly`);
   const folder = '5 Friday - Blood Lords';
   const titlePrefix = 'Act I:';
   const fullSettings = { mode: 'full', obsidianFolder: folder, titlePrefix, updateNextTitle: true, updateNextTeaser: true, fixedTeaser: 'Fixed', foundryWorld: 'bloodlords', guildId: admin, schedulingChannelId: other };
@@ -215,6 +225,13 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   const after = await read();
   assert.deepEqual([after.name, after.status, after.next[0].number, after.settings.foundryWorld, after.rules[0].pattern],
     ['Edited together', 'paused', 4, 'New world', 'biweekly']);
+  const extra = await call(`${secondPath}/slots`, 200, { as: gm, method: 'POST', body: {
+    startsAt: `${d(2)}T12:00:00Z`, duration: 90,
+  } });
+  const extraCard = await card(secondId);
+  assert.equal(extraCard.next.id, extra.id);
+  assert.equal(extraCard.recurrence, `${weekday(futureRule.firstDate)} · Every 2 weeks`);
+  await call(`${secondPath}/slots/${extra.id}/skip`, 200, { as: gm, method: 'PUT', body: { skipped: true } });
 
   const recordingChannelId = '123456789012345699';
   const putSettings = (path, code, body) => call(`${path}/settings`, code, { as: admin, method: 'PUT', body });
@@ -277,6 +294,18 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   const launched = await call(draftPath, 200, { as: admin });
   assert.equal(launched.status, 'active');
   assert.deepEqual(launched.rules.map(r => r.duration), [90]);
+  const { id: manualId } = await post(201, { ...setup, rule: { ...firstRule, pattern: 'manual' } });
+  const monthly = { ...futureRule, effective: d(360), firstDate: d(360), pattern: 'monthly', ordinal: 2 };
+  const monthlyPath = `${ui}/campaigns/${manualId}`;
+  for (const [ordinal, label] of [[2, 'Second'], [-1, 'Last']]) {
+    await call(`${monthlyPath}/rule`, 200, { as: admin, method: 'PUT', body: { ...monthly, ordinal } });
+    assert.equal((await card(manualId)).recurrence, `${label} ${weekday(monthly.firstDate)} · Monthly`);
+  }
+  const { next } = await card(manualId);
+  await call(`${monthlyPath}/slots/${next.id}/skip`, 200, { as: gm, method: 'PUT', body: { skipped: true } });
+  const manualCard = await card(manualId);
+  assert.equal(manualCard.next, undefined);
+  assert.equal(manualCard.recurrence, 'No fixed schedule');
   await call(`${ui}/logout`, 204, { as: gm, method: 'POST' });
   await call(c, 401, { as: gm });
 

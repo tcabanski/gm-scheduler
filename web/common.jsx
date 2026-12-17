@@ -20,9 +20,9 @@ export const wall = (iso, zone) =>
   Temporal.Instant.from(iso).toZonedDateTimeISO(zone).toPlainDateTime().toString({ smallestUnit: 'minute' });
 export const utc = (local, zone) =>
   new Date(Temporal.PlainDateTime.from(local).toZonedDateTime(zone).epochMilliseconds).toISOString();
-export const when = (iso, zone) =>
+export const when = (iso, zone, dateStyle = 'medium') =>
   iso
-    ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: zone }).format(
+    ? new Intl.DateTimeFormat(undefined, { dateStyle, timeStyle: 'short', timeZone: zone }).format(
         new Date(iso),
       )
     : '—';

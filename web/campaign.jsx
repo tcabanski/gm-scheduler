@@ -12,7 +12,7 @@ function Session({ row, zone, save, editable }) {
           {row.extra && ' · Extra'}
         </p>
         <time dateTime={row.startsAt}>
-          {when(row.startsAt, zone)} · {row.duration} min
+          {when(row.startsAt, zone, 'full')} · {row.duration} min
         </time>
       </div>
       <h3>{row.skipped ? 'No session' : row.content?.title || 'Untitled session'}</h3>

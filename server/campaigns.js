@@ -34,6 +34,18 @@ export const slotView = ({ id, date, startsAt, duration, skipped, extra, session
   number,
   content,
 });
+const weekday = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' });
+function recurrenceSummary(rules, nextDate, now) {
+  const rule = rules.find((r) => r.effective <= (nextDate ?? localDate(now, r.timezone))) ?? rules.at(-1);
+  if (!rule || rule.pattern === 'manual') return 'No fixed schedule';
+  const day = weekday.format(new Date(rule.firstDate));
+  if (rule.pattern === 'monthly') {
+    const ordinal = rule.ordinal === -1 ? 'Last' : ['First', 'Second', 'Third', 'Fourth', 'Fifth'][rule.ordinal - 1];
+    return `${ordinal} ${day} · Monthly`;
+  }
+  return `${day} · ${rule.pattern === 'weekly' ? 'Weekly' : 'Every 2 weeks'}`;
+}
+
 export const slotOrder = [{ startsAt: 'asc' }, { date: 'asc' }];
 const slotInclude = { content: true };
 const castOrder = [{ retired: 'asc' }, { isGm: 'desc' }, { discordName: 'asc' }];
@@ -208,6 +220,10 @@ export function campaignRoutes(router, db) {
         description: true,
         status: true,
         cast: { where: { isGm: true, retired: false }, select: { discordName: true } },
+        rules: {
+          orderBy: { effective: 'desc' },
+          select: { effective: true, firstDate: true, timezone: true, pattern: true, ordinal: true },
+        },
         slots: {
           where: { startsAt: { gt: now }, skipped: false, cancelled: false },
           orderBy: slotOrder,
@@ -217,9 +233,10 @@ export function campaignRoutes(router, db) {
       },
     });
     res.json(
-      campaigns.map(({ cast, slots, ...c }) => ({
+      campaigns.map(({ cast, rules, slots, ...c }) => ({
         ...c,
         gm: cast[0]?.discordName,
+        recurrence: recurrenceSummary(rules, slots[0]?.date, now),
         next: slots[0] && slotView(slots[0]),
       })),
     );

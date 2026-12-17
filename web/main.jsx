@@ -41,6 +41,7 @@ function Dashboard({ api, me }) {
                   <p className="quiet">
                     {c.system} · GM {c.gm}
                   </p>
+                  <strong>{c.recurrence}</strong>
                   <div className="next">
                     <small>NEXT SESSION</small>
                     {c.next ? (
@@ -49,7 +50,7 @@ function Dashboard({ api, me }) {
                           Session {c.next.number}
                           {c.next.content?.title && ` · ${c.next.content.title}`}
                         </strong>
-                        <time dateTime={c.next.startsAt}>{when(c.next.startsAt, me.timezone)}</time>
+                        <time dateTime={c.next.startsAt}>{when(c.next.startsAt, me.timezone, 'full')}</time>
                       </>
                     ) : (
                       <span>Nothing scheduled</span>
