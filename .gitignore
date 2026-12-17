@@ -9,4 +9,5 @@ dist/
 admins.json
 playwright-report/
 test-results/
+/coverage/
 *.log

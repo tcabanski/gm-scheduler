@@ -1,366 +1,576 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
 import { makeApp } from '../server/app.js';
 import pkg from '../package.json' with { type: 'json' };
+import { openPage } from './support/browser.js';
 
-const executablePath =
-  process.env.CHROMIUM_PATH ??
-  ['/usr/bin/chromium', '/usr/local/sbin/chromium', chromium.executablePath()].find(existsSync);
-test(
-  'mobile and desktop UI, local time edit, and anonymous landing',
-  { skip: !executablePath },
-  async (t) => {
-    assert.ok(existsSync('dist/index.html'), 'Run npm run build first');
-    const config = { admins: new Map(), clientId: 'fixture-client', secret: 'fixture-signing-key' };
-    const server = makeApp({}, config).listen(0, '127.0.0.1');
-    t.after(() => new Promise((resolve) => server.close(resolve)));
-    await once(server, 'listening');
-    const base = `http://127.0.0.1:${server.address().port}`;
-    config.origin = base;
-    const browser = await chromium.launch({ executablePath });
-    t.after(() => browser.close());
-    const page = await browser.newPage({
-      viewport: { width: 390, height: 844 },
-      locale: 'fr-FR',
-      timezoneId: 'Pacific/Pago_Pago',
-    });
-    const errors = [];
-    page.on('pageerror', (err) => errors.push(err.message));
-    const id = '00000000-0000-4000-8000-000000000001';
-    const c = {
-      id,
-      name: 'Fixture Vale',
-      shortName: 'FV',
-      gmId: '123456789012345678',
-      settings: { mode: 'off', updateNextTitle: false, titlePrefix: 'Act I:', foundryWorld: 'bloodlords' },
-      system: 'Test system',
-      description: 'Synthetic campaign.',
-      status: 'active',
-      rules: [{
-        id: 'fixture-rule', effective: '2089-12-30', firstDate: '2090-01-02', localTime: '19:00',
-        timezone: 'America/Argentina/ComodRivadavia', pattern: 'biweekly', honorsDst: true, duration: 90,
-      }],
-      startNumber: 0,
-      cast: [
-        {
-          id: 'gm-fixture',
-          isGm: true,
-          retired: false,
-          discordName: 'fixture-gm',
-          realName: 'Fixture GM',
-          characterName: 'GM',
-          companions: [],
-        },
-      ],
-    };
-    let row = {
-      id: 'fixture-slot',
+const gmId = '123456789012345678';
+const adminId = '123456789012345679';
+const csrf = 'fixture-csrf';
+const browserZone = 'Pacific/Pago_Pago';
+const campaignId = '00000000-0000-4000-8000-000000000001';
+const campaignPath = `/campaigns/${campaignId}`;
+const slotId = '00000000-0000-4000-8000-000000000002';
+const slotPath = `${campaignPath}/slots/${slotId}`;
+const apiPrefix = '/api/ui';
+
+function account({ admin = false, id = admin ? adminId : gmId, timezone = 'Pacific/Niue' } = {}) {
+  const handle = id === adminId ? 'fixture-admin' : 'fixture-gm';
+  return { id, handle, timezone, csrf, admin, ...(admin && { adminHandle: handle, botLookup: false }) };
+}
+
+function campaign() {
+  return {
+    id: campaignId,
+    name: 'Fixture Vale',
+    shortName: 'FV',
+    system: 'Test system',
+    description: 'Synthetic campaign.',
+    status: 'active',
+    startNumber: 0,
+    cast: [{
+      id: '00000000-0000-4000-8000-000000000003',
+      isGm: true,
+      retired: false,
+      discordId: gmId,
+      discordName: 'fixture-gm',
+      realName: 'Fixture GM',
+      characterName: 'GM',
+      companions: [],
+    }],
+    latest: null,
+    next: [{
+      id: slotId,
       number: 0,
+      date: '2090-01-02',
       startsAt: '2090-01-02T10:00:00.000Z',
       duration: 90,
+      skipped: false,
+      extra: false,
+      sessionZero: false,
       canEditSlot: true,
       canSkip: true,
       content: { title: 'The Crossing', teaser: 'Roll initiative.' },
-    };
-    let edited = false;
-    let admin = false;
-    let accountId = c.gmId;
-    let timezone = 'Pacific/Niue';
-    const { name, shortName, system, description, status } = c;
-    const summary = { id, name, shortName, system, description, status, gm: 'fixture-gm' };
-    const recurrence = () => `${new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: timezone })
-      .format(new Date(row.startsAt))} · Every 2 weeks`;
-    await page.route('**/*', async (route) => {
-      const url = new URL(route.request().url());
-      if (url.origin !== base) return route.abort();
-      if (!url.pathname.startsWith('/api/ui/')) return route.continue();
-      let json;
-      if (url.pathname === '/api/ui/me')
-        json = {
-          id: accountId,
-          admin,
-          timezone,
-          csrf: 'fixture-csrf',
-          handle: 'fixture-gm',
-        };
-      if (url.pathname === '/api/ui/me' && route.request().method() === 'PATCH') {
-        ({ timezone } = route.request().postDataJSON());
-        json.timezone = timezone;
-      }
-      if (url.pathname === '/api/ui/campaigns')
-        json = route.request().method() === 'POST' ? { id } : [
-          { ...summary, next: row, recurrence: recurrence() },
-          { ...summary, id: 'manual', name: 'Manual campaign', recurrence: 'No fixed schedule' },
-        ];
-      if (url.pathname === `/api/ui/campaigns/${id}`) json = { ...c, latest: null, next: [row] };
-      if (url.pathname === `/api/ui/campaigns/${id}/audit`)
-        json = { rows: [{ id: 'fixture-audit', action: 'campaign.created', actor: accountId, at: row.startsAt, detail: {} }], more: false };
-      if (url.pathname === `/api/ui/campaigns/${id}/slots/${row.id}`) {
-        assert.equal(route.request().headers()['x-csrf-token'], 'fixture-csrf');
-        const data = route.request().postDataJSON();
-        assert.deepEqual(data, { startsAt: '2090-01-02T11:15:00.000Z', duration: 105 });
-        row = { ...row, ...data };
-        edited = true;
-        json = { ok: true };
-      }
-      await route.fulfill({
-        status: json ? 200 : 404,
-        json: json || { error: 'Unexpected fixture request' },
-      });
-    });
-    await page.goto(base);
-    await page
-      .getByRole('heading', { name: 'Your campaigns' })
-      .waitFor({ timeout: 4000 })
-      .catch(async (err) => {
-        throw new Error(`${err.message}\n${errors.join('\n')}\n${await page.locator('body').innerText()}`);
-      });
-    const buildLabel = page.locator('header.top .build-label');
-    const label = await buildLabel.innerText();
-    const series = pkg.version.split('.').slice(0, 2).join('.');
-    assert.match(label, new RegExp(`^v${RegExp.escape(series)}\\.(0|[1-9]\\d*)$`));
-    const card = page.getByRole('link', { name: /Fixture Vale/ });
-    assert.match(await card.innerText(), /GM fixture-gm\s+Sunday · Every 2 weeks\s+NEXT SESSION/);
-    await page.locator('.profile summary').click();
-    await page.getByLabel('Your IANA timezone').fill('Asia/Tokyo');
-    await page.getByRole('button', { name: 'Save timezone' }).click();
-    await card.getByText('Monday · Every 2 weeks', { exact: true }).waitFor();
-    await page.locator('.profile summary').click();
-    assert.match(await card.locator('time').innerText(), /lundi.*19:00/);
-    const manual = page.getByRole('link', { name: /Manual campaign/ });
-    assert.match(await manual.innerText(), /No fixed schedule\s+NEXT SESSION\s+Nothing scheduled/);
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await card.click();
-    await page.getByRole('heading', { name: 'The Crossing' }).waitFor();
-    assert.match(await page.locator('time').innerText(), /lundi.*19:00/);
-    assert.equal(await buildLabel.innerText(), label);
-    assert.equal(await page.getByRole('button', { name: 'Configure' }).count(), 0);
-    const auditTab = page.getByRole('button', { name: 'Audit', exact: true });
-    assert.equal(await auditTab.count(), 0);
-    await page.getByText('Edit time or duration', { exact: true }).click();
-    await page.getByText('Timezone: Asia/Tokyo', { exact: true }).first().waitFor();
-    const time = page.getByLabel('Time', { exact: true });
-    const marker = (field) => field.locator('..').locator('.required-marker');
-    const measureLabel = (name, scope = page) => scope.getByLabel(name, { exact: true }).evaluate((input) => {
-      const caption = input.closest('label').firstElementChild;
-      const star = caption.querySelector('.required-marker');
-      const range = document.createRange();
-      range.selectNodeContents(caption.firstElementChild);
-      const textLines = [...range.getClientRects()];
-      range.selectNodeContents(star);
-      const starLine = range.getBoundingClientRect();
-      const { top, left } = input.getBoundingClientRect();
-      return {
-        lines: textLines.length,
-        starAttached: star.textContent === '\u00a0*' && starLine.width > 0 &&
-          Math.abs(starLine.bottom - textLines.at(-1).bottom) < 2,
-        top, left,
-      };
-    });
-    const checkLabelLayout = async (...names) => {
-      const viewport = page.viewportSize();
-      for (const width of [320, 375, 552, 815, 1280]) {
-        await page.setViewportSize({ ...viewport, width });
-        for (const name of names) {
-          const { lines, starAttached } = await measureLabel(name);
-          assert.deepEqual({ lines, starAttached }, { lines: 1, starAttached: true }, `${name} at ${width}px`);
-        }
-        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Overflow at ${width}px`);
-      }
-      await page.setViewportSize(viewport);
-    };
-    assert.equal(await marker(time).isVisible(), true);
-    assert.equal(await time.inputValue(), '19:00');
-    await time.fill('20:15');
-    await page.getByLabel('Duration (minutes)', { exact: true }).first().fill('105');
-    await page.getByRole('article').getByRole('button', { name: 'Save', exact: true }).last().click();
-    await page.getByText(/105 min/).waitFor();
-    assert.equal(edited, true);
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.getByRole('button', { name: 'Cast', exact: true }).click();
-    await page.getByRole('heading', { name: 'Cast & companions' }).waitFor();
-    assert.equal(await page.getByText('@fixture-gm · GM', { exact: true }).count(), 1);
-    await page.getByText('Edit GM details', { exact: true }).click();
-    const gmForm = page.locator('details').filter({ has: page.getByText('Edit GM details', { exact: true }) });
-    assert.equal(await marker(gmForm.getByLabel('Real name', { exact: true })).isVisible(), true);
-    assert.equal(await marker(gmForm.getByLabel('Character name', { exact: true })).isVisible(), false);
-    await page.getByText('Add a player', { exact: true }).click();
-    const playerForm = page.locator('details.panel').filter({ has: page.getByText('Add a player', { exact: true }) });
-    assert.equal(await marker(playerForm.getByLabel('Real name', { exact: true })).isVisible(), false);
+    }],
+  };
+}
 
-    admin = true;
-    accountId = '123456789012345679';
-    await page.goto(base);
-    await page.getByText('Create a campaign', { exact: true }).click();
-    const prefix = page.getByLabel('Title prefix', { exact: true });
-    assert.equal(await marker(prefix).isVisible(), false);
-    const repeats = page.getByLabel('Repeats', { exact: true });
-    const ordinal = page.getByLabel('Weekday in month', { exact: true });
-    assert.equal(await marker(repeats).isVisible(), true);
-    assert.equal(await marker(ordinal).isVisible(), false);
-    await repeats.selectOption('monthly');
-    assert.equal(await marker(ordinal).isVisible(), true);
-    await repeats.selectOption('weekly');
+function adminCampaign() {
+  const c = campaign();
+  return {
+    ...c,
+    gmId,
+    canChangeStartNumber: false,
+    settings: { mode: 'off', updateNextTitle: false, titlePrefix: 'Act I:', foundryWorld: 'bloodlords' },
+    rules: [{
+      id: '00000000-0000-4000-8000-000000000004', effective: '2090-01-02', firstDate: '2090-01-02',
+      localTime: '19:00', timezone: 'Asia/Tokyo', pattern: 'biweekly', honorsDst: false, duration: 90,
+    }],
+  };
+}
 
-    await page.getByText('RPG processing', { exact: true }).click();
-    const modeField = page.getByLabel('Processing mode', { exact: true });
-    const folder = page.getByLabel('Obsidian campaign folder', { exact: true });
-    assert.equal(await marker(modeField).isVisible(), false);
-    assert.equal(await marker(folder).isVisible(), false);
-    await modeField.selectOption('full');
-    assert.equal(await marker(folder).isVisible(), true);
-    await modeField.selectOption('off');
-    assert.equal(await marker(folder).isVisible(), false);
-    assert.equal(await prefix.inputValue(), '');
-    assert.equal(await page.locator('details').filter({ has: page.getByText('Campaign information', { exact: true }) }).getByLabel('Title prefix').count(), 1);
-    assert.equal(await page.getByLabel('Starting time').inputValue(), '18:00');
-    const date = page.getByLabel('First session date');
-    await checkLabelLayout('Campaign name', 'GM Discord handle', 'Starting session number', 'First session date', 'Campaign timezone');
-    assert.match(await page.locator('#rule-dates-help').innerText(), /first session sets the weekday/i);
-    const zone = page.getByLabel('Campaign timezone');
-    const dst = page.getByRole('checkbox', { name: 'DST', exact: true });
-    await date.fill('2026-01-02');
-    assert.equal(await zone.inputValue(), 'America/Chicago');
-    assert.equal(await dst.isEnabled(), true);
-    assert.equal(await dst.isChecked(), true);
-    await zone.fill('Europe/London');
-    assert.equal(await dst.isEnabled(), true);
-    assert.equal(await dst.isChecked(), true);
-    await dst.uncheck();
-    await zone.fill('Europe/');
-    assert.equal(await dst.isDisabled(), true);
-    await zone.fill('Asia/Ho_Chi_Minh');
-    assert.equal(await dst.isDisabled(), true);
-    assert.equal(await dst.isChecked(), false);
-    await page.getByText(/has no clock changes in the 12 months/).waitFor();
-    await zone.fill('America/Chicago');
-    assert.equal(await dst.isEnabled(), true);
-    assert.equal(await dst.isChecked(), false);
-    await dst.check();
-    await date.fill('');
-    assert.equal(await dst.isDisabled(), true);
-    await date.fill('2026-01-02');
-    assert.equal(await dst.isChecked(), true);
-    await zone.fill('UTC');
-    assert.equal(await dst.isDisabled(), true);
-    assert.equal(await dst.isChecked(), false);
-    await page.getByLabel('Campaign name', { exact: true }).fill('New Vale');
-    await page.getByLabel('Short name', { exact: true }).fill('NV');
-    await page.getByLabel('Game system', { exact: true }).fill('Test system');
-    await page.getByLabel('GM Discord ID', { exact: true }).fill('123456789012345678');
-    await page.getByLabel('GM Discord handle', { exact: true }).fill('fixture-gm');
-    await page.getByText('Foundry', { exact: true }).click();
-    const world = page.getByLabel('Foundry world ID', { exact: true });
-    const posting = page.getByLabel('Foundry posting', { exact: true });
-    assert.equal(await world.isEnabled(), true);
-    assert.equal(await marker(world).isVisible(), false);
-    await posting.check();
-    assert.equal(await marker(world).isVisible(), true);
-    assert.equal(await world.evaluate((input) => input.validity.valueMissing), true);
-    await world.fill('   ');
-    assert.equal(await world.evaluate((input) => input.validity.patternMismatch), true);
-    await posting.uncheck();
-    assert.equal(await marker(world).isVisible(), false);
-    await world.fill('bloodlords');
-    await posting.check();
-    await page.getByText('Discord', { exact: true }).click();
-    const recording = page.getByLabel('Recording channel ID', { exact: true });
-    await recording.fill(' 123456789012345699 ');
-    assert.equal(await recording.inputValue(), '123456789012345699');
-    const [create] = await Promise.all([
-      page.waitForRequest((request) => request.url() === `${base}/api/ui/campaigns` && request.method() === 'POST'),
-      page.getByRole('button', { name: 'Create campaign', exact: true }).click(),
-    ]);
-    assert.equal(create.postDataJSON().rule.honorsDst, false);
-    const createdSettings = create.postDataJSON().settings;
-    assert.equal(createdSettings.titlePrefix, '');
-    assert.equal(createdSettings.foundryWorld, 'bloodlords');
-    assert.equal(createdSettings.foundryPosting, true);
-    assert.equal(createdSettings.recordingChannelId, '123456789012345699');
-    await page.waitForURL(`**/campaigns/${id}`);
-    await auditTab.click();
-    await page.getByText('Campaign created', { exact: true }).waitFor();
-    assert.doesNotMatch(await page.locator('time').innerText(), /lundi/);
-    await page.getByRole('button', { name: 'Configure', exact: true }).click();
-    await page.getByText('Scheduling', { exact: true }).click();
-    const startNumber = page.getByLabel('Starting session number', { exact: true });
-    assert.equal(await startNumber.isDisabled(), true);
-    assert.equal(await marker(startNumber).isVisible(), false);
-    const changeRecurrence = page.getByRole('checkbox', { name: 'Change recurrence' });
-    await changeRecurrence.check();
-    await checkLabelLayout('Change starts', 'First session date', 'Starting time', 'Campaign timezone', 'Duration (minutes)', 'Repeats');
-    assert.equal(await date.getAttribute('aria-describedby'), 'rule-dates-help');
-    assert.match(await page.locator('#rule-dates-help').innerText(), /old schedule stops applying.*same date unless you want a break/);
-    await changeRecurrence.uncheck();
-    assert.equal(await prefix.inputValue(), 'Act I:');
-    await prefix.fill('Act II:');
-    await page.getByText('Foundry', { exact: true }).click();
-    assert.equal(await world.inputValue(), 'bloodlords');
-    await world.fill('');
-    assert.equal(await world.evaluate((input) => input.validity.valid), true);
-    await world.fill('bloodlords');
-    const [edit] = await Promise.all([
-      page.waitForRequest((request) => request.url() === `${base}/api/ui/campaigns/${id}` && request.method() === 'PATCH'),
-      page.getByRole('button', { name: 'Save campaign', exact: true }).click(),
-    ]);
-    const editedSettings = edit.postDataJSON().settings;
-    const { titlePrefix, mode, updateNextTitle, foundryPosting, foundryWorld } = editedSettings;
-    assert.deepEqual([titlePrefix, mode, updateNextTitle, foundryPosting, foundryWorld], ['Act II:', 'off', false, false, 'bloodlords']);
-    for (const settings of [createdSettings, editedSettings]) {
-      assert.ok(!Object.hasOwn(settings, 'driveFolder') && !Object.hasOwn(settings, 'foundryServer'));
+const reply = (json, status = 200) => ({ json, status });
+const error = (status, message) => reply({ error: message }, status);
+
+async function fixture(t, { me = account(), routes = {}, viewport = { width: 390, height: 844 } } = {}) {
+  const staticDir = process.env.TEST_DIST || 'dist';
+  const index = join(staticDir, 'index.html');
+  assert.ok(existsSync(index), `Missing ${index}; provide a built UI via TEST_DIST or dist`);
+  const config = { admins: new Map(), clientId: 'fixture-client', secret: 'fixture-signing-key' };
+  const server = makeApp({}, config, { staticDir }).listen(0, '127.0.0.1');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  config.origin = base;
+  const page = await openPage(t, { viewport, locale: 'fr-FR', timezoneId: browserZone, serviceWorkers: 'block' });
+  const handlers = { 'GET /me': me ? reply(me) : error(401, 'Sign in with Discord'), ...routes };
+  let oauthRedirect;
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== base) return route.abort();
+    if (url.pathname.startsWith(`${apiPrefix}/`)) {
+      const key = `${request.method()} ${url.pathname.slice(apiPrefix.length)}`;
+      const handler = handlers[key];
+      return route.fulfill((typeof handler === 'function' ? handler(request, url) : handler)
+        ?? error(404, `Unexpected fixture request: ${key}`));
     }
-
-    // Same account in GM-only mode, viewing its assigned campaign.
-    admin = false;
-    c.gmId = accountId;
-    await page.reload();
-    await page.getByRole('heading', { name: c.name, exact: true }).waitFor();
-    assert.equal(await auditTab.count(), 0);
-
-    timezone = 'America/Argentina/ComodRivadavia';
-    await page.reload();
-    const extraSession = page.locator('details.panel').filter({ hasText: 'Add an extra session date' });
-    await extraSession.locator('summary').click();
-    const desktop = page.viewportSize();
-    await page.setViewportSize({ ...desktop, width: 560 });
-    await extraSession.getByText(`Timezone: ${timezone}`, { exact: true }).waitFor();
-    const extraDate = await measureLabel('Date and time', extraSession);
-    const extraDuration = await measureLabel('Duration (minutes)', extraSession);
-    assert.ok(extraDate.lines === 1 && extraDate.starAttached);
-    assert.ok(extraDate.left < extraDuration.left && Math.abs(extraDate.top - extraDuration.top) < 1);
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.setViewportSize(desktop);
-
-    const loginURL = `${base}/auth/login`;
-    await page.route('https://discord.com/**', (route) => route.abort());
-    let oauthRedirect;
-    await page.route((url) => `${url.origin}${url.pathname}` === loginURL, async (route) => {
-      // Let Chromium send its navigation headers; intercept only the OAuth redirect.
-      if (!new URL(route.request().url()).searchParams.has('tz')) return route.continue();
+    const authPath = url.pathname.toLowerCase();
+    if (/^\/auth\/login\/?$/.test(authPath)) {
+      if (!url.searchParams.has('tz') && request.isNavigationRequest()) return route.continue();
+      // Inspect the loopback server's redirect without following it to Discord.
       const response = await route.fetch({ maxRedirects: 0 });
       if (response.status() !== 302) return route.fulfill({ response });
       oauthRedirect = response.headers().location;
-      await route.fulfill({ status: 202, body: 'Discord OAuth fixture' });
-    });
-    for (const gmOnly of [false, true]) {
-      oauthRedirect = undefined;
-      if (gmOnly) await page.context().addCookies([{ name: 'gm_session', value: 'x'.repeat(43), url: base }]);
-      const entry = gmOnly ? `${loginURL}?mode=gm&unused=1` : loginURL;
-      const response = await page.goto(entry, { waitUntil: 'commit' });
-      assert.equal(response.status(), 200);
-      await page.waitForURL(`${loginURL}?tz=Pacific%2FPago_Pago${gmOnly ? '&mode=gm' : ''}`);
-      assert.match(oauthRedirect, /^https:\/\/discord\.com\/oauth2\/authorize\?/);
+      return route.fulfill({ status: 202, body: 'Discord OAuth fixture' });
     }
-    await page.context().clearCookies();
-    await page.unrouteAll();
-    await page.goto(base);
-    const signIn = page.getByRole('link', { name: 'Sign in with Discord' });
-    await signIn.waitFor();
-    assert.equal(await signIn.getAttribute('href'), '/auth/login?tz=Pacific%2FPago_Pago');
-    assert.deepEqual(errors, []);
-  },
-);
+    if (authPath.startsWith('/auth/')) return route.abort();
+    return route.continue();
+  });
+  return { page, base, oauthRedirect: () => oauthRedirect };
+}
+
+const field = (scope, name) => scope.getByLabel(name, { exact: true });
+const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+const marker = (input) => input.locator('..').locator('.required-marker');
+const noOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+const section = (scope, name) => scope.getByText(name, { exact: true });
+
+function measureLabel(scope, name) {
+  return field(scope, name).evaluate((input) => {
+    const caption = input.closest('label').firstElementChild;
+    const star = caption.querySelector('.required-marker');
+    const range = document.createRange();
+    range.selectNodeContents(caption.firstElementChild);
+    const textLines = [...range.getClientRects()];
+    range.selectNodeContents(star);
+    const starLine = range.getBoundingClientRect();
+    const { top, left } = input.getBoundingClientRect();
+    return {
+      lines: textLines.length,
+      starAttached: star.textContent === '\u00a0*' && starLine.width > 0 && Math.abs(starLine.bottom - textLines.at(-1).bottom) < 2,
+      top,
+      left,
+    };
+  });
+}
+
+async function checkLabelLayout(page, ...names) {
+  const viewport = page.viewportSize();
+  for (const width of [320, 375, 552, 815, 1280]) {
+    await page.setViewportSize({ ...viewport, width });
+    for (const name of names) {
+      const { lines, starAttached } = await measureLabel(page, name);
+      assert.deepEqual({ lines, starAttached }, { lines: 1, starAttached: true }, `${name} at ${width}px`);
+    }
+    assert.ok(await noOverflow(page), `Overflow at ${width}px`);
+  }
+  await page.setViewportSize(viewport);
+}
+
+async function submit(page, method, path, click) {
+  const [response] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === `${apiPrefix}${path}`
+      && response.request().method() === method),
+    click(),
+  ]);
+  const request = response.request();
+  assert.equal(request.headers()['x-csrf-token'], csrf);
+  return { status: response.status(), data: request.postDataJSON() };
+}
+
+async function createForm(t, routes = {}) {
+  const { page, base } = await fixture(t, { me: account({ admin: true }), routes: { 'GET /campaigns': reply([]), ...routes } });
+  await page.goto(base);
+  await section(page, 'Create a campaign').click();
+  return page;
+}
+
+async function editSlot(page) {
+  const slot = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'The Crossing' }) });
+  const form = slot.locator('details').filter({ has: section(page, 'Edit time or duration') });
+  await form.locator('summary').click();
+  return form;
+}
+
+function assertNoLegacySettings(settings) {
+  assert.ok(!Object.hasOwn(settings, 'driveFolder') && !Object.hasOwn(settings, 'foundryServer'));
+}
+
+test('dashboard saves the account timezone and uses it on campaign pages', async (t) => {
+  const me = account();
+  const { id, name, shortName, system, description, status, next: [slot] } = campaign();
+  const summary = { id, name, shortName, system, description, status, gm: 'fixture-gm' };
+  const { page, base } = await fixture(t, { me, routes: {
+    'PATCH /me': (request) => {
+      me.timezone = request.postDataJSON().timezone;
+      return reply({ id: me.id, handle: me.handle, timezone: me.timezone });
+    },
+    'GET /campaigns': () => {
+      const weekday = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: me.timezone }).format(new Date(slot.startsAt));
+      return reply([
+        { ...summary, next: slot, recurrence: `${weekday} · Every 2 weeks` },
+        { ...summary, id: '00000000-0000-4000-8000-000000000005', name: 'Manual campaign', next: null, recurrence: 'No fixed schedule' },
+      ]);
+    },
+    [`GET ${campaignPath}`]: reply(campaign()),
+  } });
+  await page.goto(base);
+  await page.getByRole('heading', { name: 'Your campaigns' }).waitFor();
+  const buildLabel = page.locator('header.top .build-label');
+  const label = await buildLabel.innerText();
+  const series = pkg.version.split('.').slice(0, 2).join('.');
+  assert.match(label, new RegExp(`^v${RegExp.escape(series)}\\.(0|[1-9]\\d*)$`));
+  const card = page.getByRole('link', { name: /Fixture Vale/ });
+  assert.match(await card.innerText(), /GM fixture-gm\s+Sunday · Every 2 weeks\s+NEXT SESSION/);
+  await page.locator('.profile summary').click();
+  await field(page, 'Your IANA timezone').fill('Asia/Tokyo');
+  assert.deepEqual(await submit(page, 'PATCH', '/me', () => button(page, 'Save timezone').click()), {
+    status: 200, data: { timezone: 'Asia/Tokyo' },
+  });
+  await card.getByText('Monday · Every 2 weeks', { exact: true }).waitFor();
+  await page.locator('.profile summary').click();
+  assert.match(await card.locator('time').innerText(), /lundi.*19:00/);
+  assert.match(await page.getByRole('link', { name: /Manual campaign/ }).innerText(), /No fixed schedule\s+NEXT SESSION\s+Nothing scheduled/);
+  assert.ok(await noOverflow(page));
+  await card.click();
+  await page.getByRole('heading', { name: 'The Crossing' }).waitFor();
+  assert.match(await page.locator('time').innerText(), /lundi.*19:00/);
+  assert.equal(await buildLabel.innerText(), label);
+  assert.equal(await button(page, 'Configure').count(), 0);
+  assert.equal(await button(page, 'Audit').count(), 0);
+});
+
+test('GM-only mode hides admin controls and rejects direct admin navigation', async (t) => {
+  const c = campaign();
+  c.cast[0] = { ...c.cast[0], discordId: adminId, discordName: 'fixture-admin' };
+  // The same Discord account used by the admin tests is signed in without admin privileges.
+  const { page, base } = await fixture(t, { me: account({ id: adminId }), routes: { [`GET ${campaignPath}`]: reply(c) } });
+  await page.goto(`${base}${campaignPath}`);
+  await page.getByRole('heading', { name: c.name, exact: true }).waitFor();
+  assert.equal(await button(page, 'Configure').count(), 0);
+  assert.equal(await button(page, 'Audit').count(), 0);
+  for (const name of ['Processing', 'API keys']) assert.equal(await page.getByRole('link', { name, exact: true }).count(), 0);
+  await page.goto(`${base}/admin/processing`);
+  await page.getByRole('alert').filter({ hasText: 'Superadmin access required.' }).waitFor();
+});
+
+test('GM edits a session in local time and saves UTC with the new duration', async (t) => {
+  const c = campaign();
+  const { page, base } = await fixture(t, { me: account({ timezone: 'Asia/Tokyo' }), routes: {
+    [`GET ${campaignPath}`]: () => reply(c),
+    [`PATCH ${slotPath}`]: (request) => {
+      Object.assign(c.next[0], request.postDataJSON());
+      return reply({ ok: true });
+    },
+  } });
+  await page.goto(`${base}${campaignPath}`);
+  const form = await editSlot(page);
+  await section(form, 'Timezone: Asia/Tokyo').waitFor();
+  const time = field(form, 'Time');
+  assert.equal(await marker(time).isVisible(), true);
+  assert.equal(await time.inputValue(), '19:00');
+  await time.fill('20:15');
+  await field(form, 'Duration (minutes)').fill('105');
+  assert.deepEqual(await submit(page, 'PATCH', slotPath, () => button(form, 'Save').click()), {
+    status: 200, data: { startsAt: '2090-01-02T11:15:00.000Z', duration: 105 },
+  });
+  await page.locator('time').filter({ hasText: /20:15.*105 min/ }).waitFor();
+  assert.ok(await noOverflow(page));
+});
+
+test('desktop cast displays the GM and marks only required fields', async (t) => {
+  const { page, base } = await fixture(t, { viewport: { width: 1280, height: 800 }, routes: {
+    [`GET ${campaignPath}`]: reply(campaign()),
+  } });
+  await page.goto(`${base}${campaignPath}`);
+  await button(page, 'Cast').click();
+  await page.getByRole('heading', { name: 'Cast & companions' }).waitFor();
+  assert.equal(await section(page, '@fixture-gm · GM').count(), 1);
+  const edit = section(page, 'Edit GM details');
+  await edit.click();
+  const gmForm = page.locator('details').filter({ has: edit });
+  assert.equal(await marker(field(gmForm, 'Real name')).isVisible(), true);
+  assert.equal(await marker(field(gmForm, 'Character name')).isVisible(), false);
+  const add = section(page, 'Add a player');
+  await add.click();
+  const playerForm = page.locator('details.panel').filter({ has: add });
+  assert.equal(await marker(field(playerForm, 'Real name')).isVisible(), false);
+});
+
+test('extra session labels fit side by side with a long timezone on a narrow viewport', async (t) => {
+  const timezone = 'America/Argentina/ComodRivadavia';
+  const { page, base } = await fixture(t, { viewport: { width: 560, height: 800 }, me: account({ timezone }), routes: {
+    [`GET ${campaignPath}`]: reply(campaign()),
+  } });
+  await page.goto(`${base}${campaignPath}`);
+  const extraSession = page.locator('details.panel').filter({ hasText: 'Add an extra session date' });
+  await extraSession.locator('summary').click();
+  await section(extraSession, `Timezone: ${timezone}`).waitFor();
+  const extraDate = await measureLabel(extraSession, 'Date and time');
+  const extraDuration = await measureLabel(extraSession, 'Duration (minutes)');
+  assert.ok(extraDate.lines === 1 && extraDate.starAttached);
+  assert.ok(extraDate.left < extraDuration.left && Math.abs(extraDate.top - extraDuration.top) < 1);
+  assert.ok(await noOverflow(page));
+});
+
+test('campaign creation form shows conditional required markers and fits mobile through desktop', async (t) => {
+  const page = await createForm(t);
+  const prefix = field(page, 'Title prefix');
+  assert.equal(await marker(prefix).isVisible(), false);
+  const repeats = field(page, 'Repeats');
+  const ordinal = field(page, 'Weekday in month');
+  assert.equal(await marker(repeats).isVisible(), true);
+  assert.equal(await marker(ordinal).isVisible(), false);
+  await repeats.selectOption('monthly');
+  assert.equal(await marker(ordinal).isVisible(), true);
+  await repeats.selectOption('weekly');
+
+  await section(page, 'RPG processing').click();
+  const mode = field(page, 'Processing mode');
+  const folder = field(page, 'Obsidian campaign folder');
+  assert.equal(await marker(mode).isVisible(), false);
+  assert.equal(await marker(folder).isVisible(), false);
+  await mode.selectOption('full');
+  assert.equal(await marker(folder).isVisible(), true);
+  await mode.selectOption('off');
+  assert.equal(await marker(folder).isVisible(), false);
+  assert.equal(await prefix.inputValue(), '');
+  const info = page.locator('details').filter({ has: section(page, 'Campaign information') });
+  assert.equal(await field(info, 'Title prefix').count(), 1);
+  assert.equal(await field(page, 'Starting time').inputValue(), '18:00');
+  await checkLabelLayout(page, 'Campaign name', 'GM Discord handle', 'Starting session number', 'First session date', 'Campaign timezone');
+  assert.match(await page.locator('#rule-dates-help').innerText(), /first session sets the weekday/i);
+});
+
+test('campaign recurrence enables DST only for valid dates and zones with clock changes', async (t) => {
+  const page = await createForm(t);
+  const date = field(page, 'First session date');
+  const zone = field(page, 'Campaign timezone');
+  const dst = page.getByRole('checkbox', { name: 'DST', exact: true });
+  await date.fill('2026-01-02');
+  assert.equal(await zone.inputValue(), 'America/Chicago');
+  assert.equal(await dst.isEnabled(), true);
+  assert.equal(await dst.isChecked(), true);
+  await zone.fill('Europe/London');
+  assert.equal(await dst.isEnabled(), true);
+  assert.equal(await dst.isChecked(), true);
+  await dst.uncheck();
+  await zone.fill('Europe/');
+  assert.equal(await dst.isDisabled(), true);
+  await zone.fill('Asia/Ho_Chi_Minh');
+  assert.equal(await dst.isDisabled(), true);
+  assert.equal(await dst.isChecked(), false);
+  await page.getByText(/has no clock changes in the 12 months/).waitFor();
+  await zone.fill('America/Chicago');
+  assert.equal(await dst.isEnabled(), true);
+  assert.equal(await dst.isChecked(), false);
+  await dst.check();
+  await date.fill('');
+  assert.equal(await dst.isDisabled(), true);
+  await date.fill('2026-01-02');
+  assert.equal(await dst.isChecked(), true);
+  await zone.fill('UTC');
+  assert.equal(await dst.isDisabled(), true);
+  assert.equal(await dst.isChecked(), false);
+});
+
+test('admin creates a campaign with validated Foundry and Discord settings', async (t) => {
+  let created;
+  const firstDate = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+  const page = await createForm(t, {
+    'POST /campaigns': (request) => {
+      const { rule, gmName, ...data } = request.postDataJSON();
+      const c = adminCampaign();
+      const [slot] = c.next;
+      created = {
+        ...c, ...data, canChangeStartNumber: true,
+        rules: [{ ...c.rules[0], ...rule }],
+        next: [{ ...slot, date: rule.firstDate, startsAt: `${rule.firstDate}T${rule.localTime}:00.000Z`, duration: rule.duration, content: null }],
+        cast: [{ ...c.cast[0], discordName: gmName, realName: gmName }],
+      };
+      return reply({ id: campaignId }, 201);
+    },
+    [`GET ${campaignPath}`]: () => created ? reply(created) : error(404, 'Campaign not found'),
+  });
+  await field(page, 'First session date').fill(firstDate);
+  await field(page, 'Campaign timezone').fill('UTC');
+  await field(page, 'Campaign name').fill('New Vale');
+  await field(page, 'Short name').fill('NV');
+  await field(page, 'Game system').fill('Test system');
+  await field(page, 'GM Discord ID').fill(gmId);
+  await field(page, 'GM Discord handle').fill('fixture-gm');
+  await section(page, 'Foundry').click();
+  const world = field(page, 'Foundry world ID');
+  const posting = field(page, 'Foundry posting');
+  assert.equal(await world.isEnabled(), true);
+  assert.equal(await marker(world).isVisible(), false);
+  await posting.check();
+  assert.equal(await marker(world).isVisible(), true);
+  assert.equal(await world.evaluate((input) => input.validity.valueMissing), true);
+  await world.fill(' ');
+  assert.equal(await world.evaluate((input) => input.validity.patternMismatch), true);
+  await posting.uncheck();
+  assert.equal(await marker(world).isVisible(), false);
+  await world.fill('bloodlords');
+  await posting.check();
+  await section(page, 'Discord').click();
+  const recording = field(page, 'Recording channel ID');
+  await recording.fill(' 123456789012345699 ');
+  assert.equal(await recording.inputValue(), '123456789012345699');
+  const { status, data } = await submit(page, 'POST', '/campaigns', () => button(page, 'Create campaign').click());
+  assert.equal(status, 201);
+  assert.equal(data.rule.honorsDst, false);
+  assert.equal(data.settings.titlePrefix, '');
+  assert.equal(data.settings.foundryWorld, 'bloodlords');
+  assert.equal(data.settings.foundryPosting, true);
+  assert.equal(data.settings.recordingChannelId, '123456789012345699');
+  assertNoLegacySettings(data.settings);
+  await page.waitForURL(`**${campaignPath}`);
+  await page.getByRole('heading', { name: 'New Vale', exact: true }).waitFor();
+});
+
+test('admin audit shows the creation event, actor, and localized timestamp', async (t) => {
+  const me = account({ admin: true });
+  const at = '2026-01-04T18:00:00.000Z';
+  const { page, base } = await fixture(t, { me, routes: {
+    [`GET ${campaignPath}`]: reply(adminCampaign()),
+    [`GET ${campaignPath}/audit`]: reply({ rows: [{
+      id: '00000000-0000-4000-8000-000000000006', campaignId, action: 'campaign.created', actor: adminId, at,
+      detail: { name: 'Fixture Vale', gmName: 'fixture-gm' },
+    }], more: false }),
+  } });
+  await page.goto(`${base}${campaignPath}`);
+  await button(page, 'Audit').click();
+  await section(page, 'Campaign created').waitFor();
+  await section(page, `Actor: ${adminId}`).waitFor();
+  const time = page.locator('time');
+  assert.equal(await time.getAttribute('datetime'), at);
+  const formatted = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short', timeZone: me.timezone }).format(new Date(at));
+  assert.equal(await time.innerText(), formatted);
+  assert.doesNotMatch(await time.innerText(), /lundi/);
+});
+
+test('admin edits campaign settings without changing the locked starting number or recurrence', async (t) => {
+  const c = adminCampaign();
+  const { page, base } = await fixture(t, { me: account({ admin: true }), routes: {
+    [`GET ${campaignPath}`]: () => reply(c),
+    [`PATCH ${campaignPath}`]: (request) => {
+      c.settings = request.postDataJSON().settings;
+      return reply({ ok: true });
+    },
+  } });
+  await page.goto(`${base}${campaignPath}`);
+  await button(page, 'Configure').click();
+  await section(page, 'Scheduling').click();
+  const startNumber = field(page, 'Starting session number');
+  assert.equal(await startNumber.isDisabled(), true);
+  assert.equal(await marker(startNumber).isVisible(), false);
+  const changeRecurrence = field(page, 'Change recurrence');
+  await changeRecurrence.check();
+  await checkLabelLayout(page, 'Change starts', 'First session date', 'Starting time', 'Campaign timezone', 'Duration (minutes)', 'Repeats');
+  assert.equal(await field(page, 'First session date').getAttribute('aria-describedby'), 'rule-dates-help');
+  assert.match(await page.locator('#rule-dates-help').innerText(), /old schedule stops applying.*same date unless you want a break/);
+  await changeRecurrence.uncheck();
+  const prefix = field(page, 'Title prefix');
+  assert.equal(await prefix.inputValue(), 'Act I:');
+  await prefix.fill('Act II:');
+  await section(page, 'Foundry').click();
+  const world = field(page, 'Foundry world ID');
+  assert.equal(await world.inputValue(), 'bloodlords');
+  await world.fill('');
+  assert.equal(await world.evaluate((input) => input.validity.valid), true);
+  await world.fill('bloodlords');
+  const { status, data } = await submit(page, 'PATCH', campaignPath, () => button(page, 'Save campaign').click());
+  assert.equal(status, 200);
+  const { titlePrefix, mode, updateNextTitle, foundryPosting, foundryWorld } = data.settings;
+  assert.deepEqual([titlePrefix, mode, updateNextTitle, foundryPosting, foundryWorld], ['Act II:', 'off', false, false, 'bloodlords']);
+  assertNoLegacySettings(data.settings);
+  assert.ok(!Object.hasOwn(data, 'startNumber') && !Object.hasOwn(data, 'rule'));
+  await section(page, 'Saved.').waitFor();
+});
+
+test('dashboard shows a server load error instead of an empty campaign list', async (t) => {
+  const message = 'Unexpected server error';
+  const { page, base } = await fixture(t, { routes: { 'GET /campaigns': error(500, message) } });
+  await page.goto(base);
+  const alert = page.getByRole('alert');
+  await alert.waitFor();
+  assert.equal(await alert.innerText(), message);
+  assert.equal(await section(page, 'No campaigns assigned to this Discord ID.').count(), 0);
+});
+
+test('rejected slot edit keeps the draft and leaves the displayed session unchanged', async (t) => {
+  const message = 'Only unprocessed future times or durations can change';
+  const { page, base } = await fixture(t, { routes: {
+    [`GET ${campaignPath}`]: reply(campaign()),
+    [`PATCH ${slotPath}`]: error(409, message),
+  } });
+  await page.goto(`${base}${campaignPath}`);
+  const form = await editSlot(page);
+  const duration = field(form, 'Duration (minutes)');
+  await duration.fill('105');
+  assert.deepEqual(await submit(page, 'PATCH', slotPath, () => button(form, 'Save').click()), {
+    status: 409, data: { duration: 105 },
+  });
+  const alert = form.getByRole('alert');
+  await alert.waitFor();
+  assert.equal(await alert.innerText(), message);
+  assert.equal(await duration.inputValue(), '105');
+  assert.match(await page.locator('time').innerText(), /90 min/);
+  assert.equal(await button(form, 'Save').isEnabled(), true);
+});
+
+test('admin can request a processing retry and sees it queued after refresh', async (t) => {
+  const row = {
+    id: slotId, campaignId, campaignName: 'Fixture Vale', number: 0, processStatus: 'failed', attempts: 1,
+    startsAt: '2026-01-02T10:00:00.000Z', processUpdatedAt: '2026-01-02T13:00:00.000Z',
+    lastError: 'Recording unavailable', retryRequestedAt: null, retryClaimedAt: null,
+  };
+  const path = `/admin/processing/${slotId}/retry`;
+  const { page, base } = await fixture(t, { me: account({ admin: true }), routes: {
+    'GET /campaigns': reply([]),
+    'GET /admin/processing': (_request, url) => reply({
+      rows: url.searchParams.get('status') === 'failed' ? [{ ...row, canRetry: !row.retryRequestedAt }] : [], more: false,
+    }),
+    [`POST ${path}`]: () => {
+      row.retryRequestedAt = '2026-01-03T10:00:00.000Z';
+      return reply(row);
+    },
+  } });
+  await page.goto(base);
+  await page.getByRole('link', { name: 'Processing', exact: true }).click();
+  await section(page, 'Recording unavailable').waitFor();
+  assert.deepEqual(await submit(page, 'POST', path, () => button(page, 'Request retry').click()), { status: 200, data: null });
+  const requested = page.locator('dl > div').filter({ has: section(page, 'Retry requested') });
+  await requested.locator('dd').filter({ hasText: /\d/ }).waitFor();
+  assert.equal(await button(page, 'Request retry').count(), 0);
+});
+
+test('anonymous landing links to Discord login with the browser timezone', async (t) => {
+  const { page, base } = await fixture(t, { me: null });
+  await page.goto(base);
+  await page.getByRole('heading', { name: 'GM Scheduler', exact: true }).waitFor();
+  const signIn = page.getByRole('link', { name: 'Sign in with Discord' });
+  assert.equal(await signIn.getAttribute('href'), '/auth/login?tz=Pacific%2FPago_Pago');
+});
+
+async function checkLogin(t, gmOnly) {
+  const { page, base, oauthRedirect } = await fixture(t, { me: null });
+  const loginURL = `${base}/auth/login`;
+  if (gmOnly) await page.context().addCookies([{ name: 'gm_session', value: 'x'.repeat(43), url: base }]);
+  const response = await page.goto(gmOnly ? `${loginURL}?mode=gm&unused=1` : loginURL, { waitUntil: 'commit' });
+  assert.equal(response.status(), 200);
+  await page.waitForURL(`${loginURL}?tz=Pacific%2FPago_Pago${gmOnly ? '&mode=gm' : ''}`);
+  assert.match(oauthRedirect(), /^https:\/\/discord\.com\/oauth2\/authorize\?/);
+}
+
+test('direct login adds the browser timezone before starting Discord OAuth', (t) => checkLogin(t, false));
+test('GM-only login preserves its mode and drops unrelated query parameters', (t) => checkLogin(t, true));
+
+test('channel suggestions require a valid guild and are cleared when the guild changes', async t => {
+  const guild = '123456789012345678';
+  const { page, base } = await fixture(t, {
+    me: { ...account({ admin: true }), botLookup: true },
+    routes: {
+      'GET /campaigns': reply([]),
+      [`GET /admin/discord-channels/${guild}`]: reply([{ id: gmId, name: 'Game night', type: 2 }]),
+    },
+  });
+  await page.goto(base);
+  await section(page, 'Create a campaign').click();
+  await section(page, 'Discord').click();
+  const load = button(page, 'Load channel suggestions');
+  const input = field(page, 'Discord server ID');
+  assert.ok(await load.isDisabled());
+  await input.fill(guild);
+  await load.click();
+  const suggestion = page.locator('#discord-channels option');
+  assert.equal(await suggestion.textContent(), 'Game night');
+  assert.equal(await suggestion.getAttribute('value'), gmId);
+  await input.fill(adminId);
+  await suggestion.waitFor({ state: 'detached' });
+});

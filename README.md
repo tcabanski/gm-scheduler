@@ -81,14 +81,22 @@ Workers should record the returned attempt number and pass it back when reportin
 
 ## Tests
 
-```sh
-npm test                                 # no database or network
-npm run build
-npm run test:browser                     # built UI, local HTTP only, synthetic API fixtures
-TEST_DATABASE_URL='postgresql://…' npm run test:integration
-```
+Use the Node version in `.nvmrc` and `npm ci`. Run **`npm run test:all` before publishing**. It builds the UI in a temporary directory with a private counter, runs all `test/**/*.test.js` files, and enforces the coverage minimums below. No live scheduler or Discord configuration is needed.
 
-The browser test uses system Chromium (`CHROMIUM_PATH` overrides detection) or an already-installed Playwright Chromium. It checks mobile layout, profile-zone editing, campaign access controls in the UI and the anonymous landing page without calling Discord. The PostgreSQL test skips without `TEST_DATABASE_URL`. Supply an **isolated** test database with permission to create/drop schemas; the test migrates and removes a fresh randomly named schema. It tests actual session middleware using test-only database fixtures, not a production login bypass. It never calls Discord or a third-party service.
+- `npm test` — unit and hardening tests, no services required.
+- `npm run test:integration` — real HTTP handlers, authorization and persistence. Set `TEST_DATABASE_URL` to a **disposable PostgreSQL test database** with schema creation rights. Never use a real campaign database. Each case migrates and drops a different random schema. `DATABASE_URL` is not a fallback.
+- `npm run test:browser` — Playwright against an isolated production build with synthetic API responses. Install Chromium once with `npx playwright install chromium` or set `CHROMIUM_PATH` to a working Chromium executable.
+- `npm run test:all` — requires both prerequisites. Includes `test/e2e.test.js` exercising React through Express to PostgreSQL. Discord exchanges use fixtures, never live credentials. The full run fails on missing prerequisites, a skipped, focused or TODO test, or a coverage shortfall.
+
+| Coverage gate | Lines | Branches |
+| --- | ---: | ---: |
+| Server (Node/V8, including unloaded modules) | 90% | 85% |
+| `server/schedule.js` | 100% | 95% |
+| Frontend JS/JSX (Istanbul, before Vite transforms) | 80% | 75% |
+
+GitHub Actions runs a clean production build and the full suite on pushes and pull requests. The console lists uncovered lines. Open `coverage/web/index.html` or import `coverage/server.lcov` and `coverage/web/lcov.info` into a coverage viewer. CI keeps these reports for seven days. Test builds do not modify `dist/` or `.build-counter`.
+
+For a focused check use e.g. `node --test --test-name-pattern="concurrent skip" test/integration/schedule.test.js`. A direct browser or end-to-end file run needs an existing `dist/` or `TEST_DIST` pointing at a built UI. Add named cases in the relevant test directory; do not depend on a previous test's records. Use `fixture(t)` from `test/support/db.js` and `openPage(t)` from `test/support/browser.js` for isolation and cleanup. Add each new protected method/path to the matching allow/deny table in `test/integration/access.test.js`; the tests compare those tables against the mounted Express routes.
 
 ## V1 limits
 
