@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { recurrenceSummary } from '../server/campaigns.js';
 import {
   assertSkippable,
   automationPatch,
@@ -51,6 +52,27 @@ test('monthly ordinal and last weekday, biweekly and manual anchors', () => {
   assert.deepEqual(dates('biweekly').slice(0, 3), ['2026-01-30', '2026-02-13', '2026-02-27']);
   assert.deepEqual(dates('manual'), ['2026-01-30']);
 });
+test('dashboard recurrence uses the nominal occurrence in the viewer timezone', () => {
+  const weekly = { ...rule, firstDate: '2026-01-05', effective: '2026-01-05', pattern: 'weekly', localTime: '18:00', honorsDst: true };
+  const summer = new Date('2026-07-01T00:00Z');
+  const winter = new Date('2026-01-01T00:00Z');
+  assert.equal(recurrenceSummary([weekly], '2026-01-05', winter, 'UTC'), 'Tuesday · Weekly');
+  assert.equal(recurrenceSummary([weekly], '2026-07-06', summer, 'UTC'), 'Monday · Weekly');
+  assert.equal(recurrenceSummary([weekly], '2026-01-05', winter, 'America/Chicago'), 'Monday · Weekly');
+  const biweekly = { ...weekly, honorsDst: false, pattern: 'biweekly' };
+  assert.equal(recurrenceSummary([biweekly], '2026-07-06', summer, 'UTC'), 'Tuesday · Every 2 weeks');
+  const distant = { ...biweekly, effective: '2026-12-01', firstDate: '2026-12-07' };
+  assert.equal(recurrenceSummary([distant, weekly], undefined, summer, 'UTC'), 'Monday · Weekly');
+  assert.equal(recurrenceSummary([distant], undefined, summer, 'UTC'), 'Tuesday · Every 2 weeks');
+  assert.equal(recurrenceSummary([], undefined, summer, 'UTC'), 'No fixed schedule');
+
+  const monthly = { ...weekly, firstDate: '2026-01-12', ordinal: 2, pattern: 'monthly' };
+  assert.equal(recurrenceSummary([monthly], '2026-01-12', winter, 'UTC'), 'Monthly');
+  assert.equal(recurrenceSummary([monthly], '2026-07-13', summer, 'UTC'), 'Monthly'); // winter crosses midnight
+  assert.equal(recurrenceSummary([monthly], '2026-07-13', summer, 'America/Chicago'), 'Second Monday · Monthly');
+  assert.equal(recurrenceSummary([{ ...monthly, ordinal: -1 }], '2026-07-27', summer, 'America/Chicago'), 'Last Monday · Monthly');
+});
+
 const slot = (day, number, extra = {}) => ({
   id: String(day),
   date: `2026-01-0${day}`,

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import * as v from './input.js';
-import { assertSkippable, horizon, localDate, locked, reconcile, renumber } from './schedule.js';
+import { assertSkippable, horizon, localDate, locked, occurrences, reconcile, renumber } from './schedule.js';
 
 export const fail = (status, message) => {
   throw new v.HttpError(status, message);
@@ -35,11 +35,21 @@ export const slotView = ({ id, date, startsAt, duration, skipped, extra, session
   content,
 });
 const weekday = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' });
-function recurrenceSummary(rules, nextDate, now) {
+export function recurrenceSummary(rules, nextDate, now, timezone) {
   const rule = rules.find((r) => r.effective <= (nextDate ?? localDate(now, r.timezone))) ?? rules.at(-1);
   if (!rule || rule.pattern === 'manual') return 'No fixed schedule';
-  const day = weekday.format(new Date(rule.firstDate));
+  // Without a regular slot, use the current rule's nominal cadence near today.
+  const from = nextDate ?? localDate(new Date(+now - 86400000), rule.timezone);
+  const reference = occurrences(rule, nextDate ?? horizon(now, rule.timezone), from)
+    .find((s) => nextDate != null || s.startsAt > now);
+  if (!reference) return rule.pattern === 'monthly' ? 'Monthly' : 'No fixed schedule';
+  const date = localDate(reference.startsAt, timezone);
+  const day = weekday.format(new Date(date));
   if (rule.pattern === 'monthly') {
+    // ponytail: check one year of occurrences for seasonal date shifts, not all future zone changes.
+    for (const s of occurrences(rule, horizon(new Date(reference.date), 'UTC'), reference.date)) {
+      if (localDate(s.startsAt, timezone) !== s.date) return 'Monthly';
+    }
     const ordinal = rule.ordinal === -1 ? 'Last' : ['First', 'Second', 'Third', 'Fourth', 'Fifth'][rule.ordinal - 1];
     return `${ordinal} ${day} · Monthly`;
   }
@@ -209,6 +219,7 @@ export function campaignRoutes(router, db) {
   };
   router.get('/campaigns', async (req, res) => {
     const now = new Date();
+    const upcoming = { startsAt: { gt: now }, skipped: false, cancelled: false };
     const campaigns = await db.campaign.findMany({
       where: req.admin ? {} : { gmId: req.actor },
       orderBy: { name: 'asc' },
@@ -222,22 +233,40 @@ export function campaignRoutes(router, db) {
         cast: { where: { isGm: true, retired: false }, select: { discordName: true } },
         rules: {
           orderBy: { effective: 'desc' },
-          select: { effective: true, firstDate: true, timezone: true, pattern: true, ordinal: true },
+          select: {
+            effective: true, firstDate: true, timezone: true, localTime: true,
+            honorsDst: true, pattern: true, ordinal: true,
+          },
         },
         slots: {
-          where: { startsAt: { gt: now }, skipped: false, cancelled: false },
+          where: upcoming,
           orderBy: slotOrder,
           take: 1,
           include: slotInclude,
         },
       },
     });
+    // Only cards led by an extra game need a separate lookup for the regular date.
+    const extraIds = campaigns.filter(({ slots }) => slots[0]?.extra).map((c) => c.id);
+    const regular = extraIds.length ? await db.campaign.findMany({
+      where: { id: { in: extraIds } },
+      select: {
+        id: true,
+        slots: {
+          where: { ...upcoming, extra: false },
+          orderBy: slotOrder,
+          take: 1,
+          select: { date: true },
+        },
+      },
+    }) : [];
+    const dates = new Map(regular.map((c) => [c.id, c.slots[0]?.date]));
     res.json(
-      campaigns.map(({ cast, rules, slots, ...c }) => ({
+      campaigns.map(({ cast, rules, slots: [next], ...c }) => ({
         ...c,
         gm: cast[0]?.discordName,
-        recurrence: recurrenceSummary(rules, slots[0]?.date, now),
-        next: slots[0] && slotView(slots[0]),
+        recurrence: recurrenceSummary(rules, next?.extra ? dates.get(c.id) : next?.date, now, req.session.account.timezone),
+        next: next && slotView(next),
       })),
     );
   });

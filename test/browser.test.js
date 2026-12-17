@@ -14,10 +14,12 @@ test(
   { skip: !executablePath },
   async (t) => {
     assert.ok(existsSync('dist/index.html'), 'Run npm run build first');
-    const server = makeApp({}, { admins: new Map() }).listen(0, '127.0.0.1');
+    const config = { admins: new Map(), clientId: 'fixture-client', secret: 'fixture-signing-key' };
+    const server = makeApp({}, config).listen(0, '127.0.0.1');
     t.after(() => new Promise((resolve) => server.close(resolve)));
     await once(server, 'listening');
     const base = `http://127.0.0.1:${server.address().port}`;
+    config.origin = base;
     const browser = await chromium.launch({ executablePath });
     t.after(() => browser.close());
     const page = await browser.newPage({
@@ -66,7 +68,11 @@ test(
     let edited = false;
     let admin = false;
     let accountId = c.gmId;
-    let timezone = 'Asia/Tokyo';
+    let timezone = 'Pacific/Niue';
+    const { name, shortName, system, description, status } = c;
+    const summary = { id, name, shortName, system, description, status, gm: 'fixture-gm' };
+    const recurrence = () => `${new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: timezone })
+      .format(new Date(row.startsAt))} · Every 2 weeks`;
     await page.route('**/*', async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== base) return route.abort();
@@ -80,10 +86,14 @@ test(
           csrf: 'fixture-csrf',
           handle: 'fixture-gm',
         };
+      if (url.pathname === '/api/ui/me' && route.request().method() === 'PATCH') {
+        ({ timezone } = route.request().postDataJSON());
+        json.timezone = timezone;
+      }
       if (url.pathname === '/api/ui/campaigns')
         json = route.request().method() === 'POST' ? { id } : [
-          { ...c, gm: 'fixture-gm', next: row, recurrence: 'Friday · Every 2 weeks' },
-          { ...c, id: 'manual', name: 'Manual campaign', gm: 'fixture-gm', recurrence: 'No fixed schedule' },
+          { ...summary, next: row, recurrence: recurrence() },
+          { ...summary, id: 'manual', name: 'Manual campaign', recurrence: 'No fixed schedule' },
         ];
       if (url.pathname === `/api/ui/campaigns/${id}`) json = { ...c, latest: null, next: [row] };
       if (url.pathname === `/api/ui/campaigns/${id}/audit`)
@@ -113,7 +123,12 @@ test(
     const series = pkg.version.split('.').slice(0, 2).join('.');
     assert.match(label, new RegExp(`^v${RegExp.escape(series)}\\.(0|[1-9]\\d*)$`));
     const card = page.getByRole('link', { name: /Fixture Vale/ });
-    assert.match(await card.innerText(), /GM fixture-gm\s+Friday · Every 2 weeks\s+NEXT SESSION/);
+    assert.match(await card.innerText(), /GM fixture-gm\s+Sunday · Every 2 weeks\s+NEXT SESSION/);
+    await page.locator('.profile summary').click();
+    await page.getByLabel('Your IANA timezone').fill('Asia/Tokyo');
+    await page.getByRole('button', { name: 'Save timezone' }).click();
+    await card.getByText('Monday · Every 2 weeks', { exact: true }).waitFor();
+    await page.locator('.profile summary').click();
     assert.match(await card.locator('time').innerText(), /lundi.*19:00/);
     const manual = page.getByRole('link', { name: /Manual campaign/ });
     assert.match(await manual.innerText(), /No fixed schedule\s+NEXT SESSION\s+Nothing scheduled/);
@@ -320,6 +335,27 @@ test(
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.setViewportSize(desktop);
 
+    const loginURL = `${base}/auth/login`;
+    await page.route('https://discord.com/**', (route) => route.abort());
+    let oauthRedirect;
+    await page.route((url) => `${url.origin}${url.pathname}` === loginURL, async (route) => {
+      // Let Chromium send its navigation headers; intercept only the OAuth redirect.
+      if (!new URL(route.request().url()).searchParams.has('tz')) return route.continue();
+      const response = await route.fetch({ maxRedirects: 0 });
+      if (response.status() !== 302) return route.fulfill({ response });
+      oauthRedirect = response.headers().location;
+      await route.fulfill({ status: 202, body: 'Discord OAuth fixture' });
+    });
+    for (const gmOnly of [false, true]) {
+      oauthRedirect = undefined;
+      if (gmOnly) await page.context().addCookies([{ name: 'gm_session', value: 'x'.repeat(43), url: base }]);
+      const entry = gmOnly ? `${loginURL}?mode=gm&unused=1` : loginURL;
+      const response = await page.goto(entry, { waitUntil: 'commit' });
+      assert.equal(response.status(), 200);
+      await page.waitForURL(`${loginURL}?tz=Pacific%2FPago_Pago${gmOnly ? '&mode=gm' : ''}`);
+      assert.match(oauthRedirect, /^https:\/\/discord\.com\/oauth2\/authorize\?/);
+    }
+    await page.context().clearCookies();
     await page.unrouteAll();
     await page.goto(base);
     const signIn = page.getByRole('link', { name: 'Sign in with Discord' });

@@ -10,8 +10,10 @@ export function localDate(instant, zone) {
 export function horizon(now, zone, months = 12) {
   return T.PlainDate.from(localDate(now, zone)).add({ months }).toString();
 }
-export function* occurrences(rule, through) {
+export function* occurrences(rule, through, from = rule.firstDate) {
+  if (rule.firstDate > through || from > through) return;
   const first = T.PlainDate.from(rule.firstDate);
+  const start = T.PlainDate.from(from);
   const anchor = localInstant(rule.firstDate, rule.localTime, rule.timezone);
   const make = (day) => ({
     date: day.toString(),
@@ -21,17 +23,18 @@ export function* occurrences(rule, through) {
       ? localInstant(day, rule.localTime, rule.timezone)
       : new Date(+anchor + first.until(day).days * 86400000),
   });
-  if (rule.firstDate > through) return;
-  yield make(first);
+  if (rule.firstDate >= from) yield make(first);
   if (rule.pattern === 'manual') return;
   if (rule.pattern !== 'monthly') {
     const step = rule.pattern === 'weekly' ? 7 : 14;
-    for (let day = first.add({ days: step }); day.toString() <= through; day = day.add({ days: step }))
+    const steps = Math.max(1, Math.ceil(first.until(start).days / step));
+    for (let day = first.add({ days: steps * step }); day.toString() <= through; day = day.add({ days: step }))
       yield make(day);
     return;
   }
+  const nextMonth = first.with({ day: 1 }).add({ months: 1 });
   for (
-    let month = first.with({ day: 1 }).add({ months: 1 });
+    let month = from >= nextMonth.toString() ? start.with({ day: 1 }) : nextMonth;
     month.toString() <= through;
     month = month.add({ months: 1 })
   ) {
@@ -40,7 +43,8 @@ export function* occurrences(rule, through) {
       rule.ordinal === -1
         ? last.subtract({ days: (last.dayOfWeek - first.dayOfWeek + 7) % 7 })
         : month.add({ days: ((first.dayOfWeek - month.dayOfWeek + 7) % 7) + 7 * (rule.ordinal - 1) });
-    if (day.month === month.month && day.toString() <= through) yield make(day);
+    const date = day.toString();
+    if (day.month === month.month && date >= from && date <= through) yield make(day);
   }
 }
 export const visible = (slot) => !slot.cancelled;

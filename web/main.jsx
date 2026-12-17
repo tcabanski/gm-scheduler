@@ -19,7 +19,7 @@ import { Campaign } from './campaign.jsx';
 import './style.css';
 
 function Dashboard({ api, me }) {
-  const state = useLoad(() => api('/campaigns'), []);
+  const state = useLoad(() => api('/campaigns'), [me.timezone]);
   return (
     <>
       <header className="hero">
@@ -402,11 +402,19 @@ function App() {
     );
   return <State state={state}>{(initial) => <SignedIn initial={initial} />}</State>;
 }
-createRoot(document.getElementById('root')).render(
-  <>
-    <a className="skip-link" href="#main">
-      Skip to content
-    </a>
-    <App />
-  </>,
-);
+const loginQuery = new URLSearchParams(location.search);
+if (/^\/auth\/login\/?$/i.test(location.pathname) && !loginQuery.has('tz')) {
+  const query = new URLSearchParams({ tz: browserZone });
+  const modes = loginQuery.getAll('mode');
+  if (modes.length === 1 && modes[0] === 'gm') query.set('mode', 'gm');
+  location.replace(`/auth/login?${query}`);
+} else {
+  createRoot(document.getElementById('root')).render(
+    <>
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
+      <App />
+    </>,
+  );
+}

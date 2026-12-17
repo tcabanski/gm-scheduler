@@ -231,7 +231,25 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   const extraCard = await card(secondId);
   assert.equal(extraCard.next.id, extra.id);
   assert.equal(extraCard.recurrence, `${weekday(futureRule.firstDate)} · Every 2 weeks`);
+  const regular = after.next[0];
+  await call(`${secondPath}/slots/${regular.id}`, 200, {
+    as: admin, method: 'PATCH', body: { startsAt: `${regular.date}T12:00:00Z` },
+  });
+  await call(`${ui}/me`, 200, { as: gm, method: 'PATCH', body: { timezone: 'Pacific/Honolulu' } });
+  const localRecurrence = `${weekday(d(9))} · Every 2 weeks`;
+  const localCard = await card(secondId);
+  assert.equal(localCard.recurrence, localRecurrence);
+  assert.deepEqual(localCard.next, extraCard.next);
+  assert.equal((await card(secondId, admin)).recurrence, extraCard.recurrence);
+  await call(`${ui}/me`, 200, { as: admin, method: 'PATCH', body: { timezone: 'Pacific/Honolulu' } });
+  assert.equal((await card(secondId, admin)).recurrence, localRecurrence);
+  await call(`${ui}/me`, 200, { as: admin, method: 'PATCH', body: { timezone: 'UTC' } });
+  assert.equal(await card(secondId, other), undefined);
   await call(`${secondPath}/slots/${extra.id}/skip`, 200, { as: gm, method: 'PUT', body: { skipped: true } });
+  const regularCard = await card(secondId);
+  assert.equal(regularCard.recurrence, localRecurrence);
+  assert.equal(regularCard.next.startsAt, `${regular.date}T12:00:00.000Z`);
+  await call(`${ui}/me`, 200, { as: gm, method: 'PATCH', body: { timezone: 'UTC' } });
 
   const recordingChannelId = '123456789012345699';
   const putSettings = (path, code, body) => call(`${path}/settings`, code, { as: admin, method: 'PUT', body });
@@ -319,8 +337,10 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
     assert.equal(new URL(url).origin, base);
     return localFetch(url, options);
   });
-  async function discordLogin(id, gmOnly, as, status = 302) {
-    const start = await fetch(`${base}/auth/login${gmOnly ? '?mode=gm' : ''}`, { redirect: 'manual' });
+  async function discordLogin(id, gmOnly, as, status = 302, tz) {
+    const query = new URLSearchParams(gmOnly ? { mode: 'gm' } : {});
+    if (tz) query.set('tz', tz);
+    const start = await fetch(`${base}/auth/login${query.size ? `?${query}` : ''}`, { redirect: 'manual' });
     assert.equal(start.status, 302);
     const state = new URL(start.headers.get('location')).searchParams.get('state');
     const oauth = start.headers.get('set-cookie').split(';')[0];
@@ -341,6 +361,13 @@ test('PostgreSQL: browser authorization, scheduling, scoped keys and retry lifec
   await call(`/auth/callback?code=${admin}&state=${redirect.searchParams.get('state')}`, 400,
     { headers: { cookie: `gm_oauth=${forged}.${signature}` } });
   await discordLogin(other, true, undefined, 403);
+  const first = '100000000000000005';
+  admins.set(first, 'first-login-fixture');
+  sessions[first] = await discordLogin(first, false, undefined, 302, 'Asia/Tokyo');
+  assert.equal((await call(`${ui}/me`, 200, { as: first })).timezone, 'Asia/Tokyo');
+  await call(`${ui}/me`, 200, { as: first, method: 'PATCH', body: { timezone: 'UTC' } });
+  sessions[first] = await discordLogin(first, false, first, 302, 'Pacific/Pago_Pago');
+  assert.equal((await call(`${ui}/me`, 200, { as: first })).timezone, 'UTC');
   await addCast(sharedPath, 200, { ...player, discordName: ' Same-Handle ', characterName: 'Bard' }, admin);
   sessions[gm] = await discordLogin(gm, true);
   assert.match(sessions[gm].cookie, /^gm_session=[\w-]{43}$/);

@@ -34,7 +34,12 @@ export function makeApp(db, config, { staticDir = 'dist' } = {}) {
   app.use(['/auth', '/api'], rateLimit(300), express.json({ limit: '32kb' }));
   app.use(['/auth/login', '/auth/callback'], rateLimit(20));
   const login = auth(db, config);
-  app.get('/auth/login', login.start);
+  const sendIndex = (req, res) => res.sendFile('index.html', { root: resolve(staticDir) });
+  app.get('/auth/login', (req, res) => {
+    if (staticDir && req.get('Sec-Fetch-Mode') === 'navigate' && req.query.tz === undefined)
+      return sendIndex(req, res);
+    return login.start(req, res);
+  });
   app.get('/auth/callback', login.callback);
   const v1 = express.Router();
   workflowRoutes(v1, db);
@@ -62,9 +67,7 @@ export function makeApp(db, config, { staticDir = 'dist' } = {}) {
   app.use(['/api', '/auth'], (req, res) => fail(404, 'Route not found'));
   if (staticDir) {
     app.use(express.static(resolve(staticDir), { cacheControl: false }));
-    app.get(['/', '/campaigns/:id', '/admin/keys', '/admin/processing'], (req, res) =>
-      res.sendFile('index.html', { root: resolve(staticDir) }),
-    );
+    app.get(['/', '/campaigns/:id', '/admin/keys', '/admin/processing'], sendIndex);
   }
   app.use((req, res) => fail(404, 'Page not found'));
   app.use((err, req, res, next) => {
