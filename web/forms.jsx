@@ -40,9 +40,10 @@ function RuleFields({ rule, creating }) {
     <div className="fields">
       {!creating && (
         <Field
-          label="Effective from (campaign date)"
+          label="Change starts"
           name="effective"
           type="date"
+          aria-describedby="rule-dates-help"
           required
           defaultValue={rule?.effective}
         />
@@ -51,6 +52,7 @@ function RuleFields({ rule, creating }) {
         label="First session date"
         name="firstDate"
         type="date"
+        aria-describedby="rule-dates-help"
         required
         value={firstDate}
         onChange={(e) => setFirstDate(e.target.value)}
@@ -257,7 +259,15 @@ export function CampaignForm({ campaign, save, api, bot }) {
         )}
         {!archived && (
           <fieldset disabled={!creating && !revise} hidden={!creating && !revise}>
-            {!creating && !initial && <p className="quiet">Choose when the new recurrence takes effect in the campaign timezone.</p>}
+            <p id="rule-dates-help" className="quiet">
+              {creating ? 'The first session sets the weekday for repeats. Use the campaign timezone.' : (
+                <>
+                  <strong>Change starts</strong> is the day {initial ? 'the schedule begins' : 'the old schedule stops applying'}.
+                  {' '}<strong>First session date</strong> sets the first game on the new schedule.
+                  {' '}Use the same date unless you want a break. Both dates use the campaign timezone.
+                </>
+              )}
+            </p>
             <RuleFields
               creating={creating}
               rule={initial ? rule : { ...rule, effective: undefined, firstDate: undefined }}
@@ -395,7 +405,7 @@ export function CastForm({ row, save }) {
           defaultValue={row?.characterName}
         />
         {row && !row.isGm && (
-          <Check label="Retired (keep in roster history)" name="retired" checked={row.retired} />
+          <Check label="Retired (keep history)" name="retired" checked={row.retired} />
         )}
       </div>
       {!row?.isGm && (

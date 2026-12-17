@@ -54,9 +54,10 @@ function Session({ row, zone, save, editable }) {
               if (Object.keys(data).length) return save(`/slots/${row.id}`, 'PATCH', data);
             }}
           >
+            <small>Timezone: {zone}</small>
             <div className="fields">
               <Field
-                label={`Time · ${zone}`}
+                label="Time"
                 name="time"
                 type="time"
                 required
@@ -290,9 +291,10 @@ export function Campaign({ id, me, api }) {
                         })
                       }
                     >
+                      <small>Timezone: {zone}</small>
                       <div className="fields">
                         <Field
-                          label={`Date and time · ${zone}`}
+                          label="Date and time"
                           name="startsAt"
                           type="datetime-local"
                           required

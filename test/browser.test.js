@@ -37,6 +37,10 @@ test(
       system: 'Test system',
       description: 'Synthetic campaign.',
       status: 'active',
+      rules: [{
+        id: 'fixture-rule', effective: '2089-12-30', firstDate: '2090-01-02', localTime: '19:00',
+        timezone: 'America/Argentina/ComodRivadavia', pattern: 'biweekly', honorsDst: true, duration: 90,
+      }],
       startNumber: 0,
       cast: [
         {
@@ -62,6 +66,7 @@ test(
     let edited = false;
     let admin = false;
     let accountId = c.gmId;
+    let timezone = 'Asia/Tokyo';
     await page.route('**/*', async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== base) return route.abort();
@@ -71,7 +76,7 @@ test(
         json = {
           id: accountId,
           admin,
-          timezone: 'Asia/Tokyo',
+          timezone,
           csrf: 'fixture-csrf',
           handle: 'fixture-gm',
         };
@@ -121,8 +126,37 @@ test(
     const auditTab = page.getByRole('button', { name: 'Audit', exact: true });
     assert.equal(await auditTab.count(), 0);
     await page.getByText('Edit time or duration', { exact: true }).click();
-    const time = page.getByLabel('Time · Asia/Tokyo', { exact: true });
+    await page.getByText('Timezone: Asia/Tokyo', { exact: true }).first().waitFor();
+    const time = page.getByLabel('Time', { exact: true });
     const marker = (field) => field.locator('..').locator('.required-marker');
+    const measureLabel = (name, scope = page) => scope.getByLabel(name, { exact: true }).evaluate((input) => {
+      const caption = input.closest('label').firstElementChild;
+      const star = caption.querySelector('.required-marker');
+      const range = document.createRange();
+      range.selectNodeContents(caption.firstElementChild);
+      const textLines = [...range.getClientRects()];
+      range.selectNodeContents(star);
+      const starLine = range.getBoundingClientRect();
+      const { top, left } = input.getBoundingClientRect();
+      return {
+        lines: textLines.length,
+        starAttached: star.textContent === '\u00a0*' && starLine.width > 0 &&
+          Math.abs(starLine.bottom - textLines.at(-1).bottom) < 2,
+        top, left,
+      };
+    });
+    const checkLabelLayout = async (...names) => {
+      const viewport = page.viewportSize();
+      for (const width of [320, 375, 552, 815, 1280]) {
+        await page.setViewportSize({ ...viewport, width });
+        for (const name of names) {
+          const { lines, starAttached } = await measureLabel(name);
+          assert.deepEqual({ lines, starAttached }, { lines: 1, starAttached: true }, `${name} at ${width}px`);
+        }
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Overflow at ${width}px`);
+      }
+      await page.setViewportSize(viewport);
+    };
     assert.equal(await marker(time).isVisible(), true);
     assert.equal(await time.inputValue(), '19:00');
     await time.fill('20:15');
@@ -170,6 +204,8 @@ test(
     assert.equal(await page.locator('details').filter({ has: page.getByText('Campaign information', { exact: true }) }).getByLabel('Title prefix').count(), 1);
     assert.equal(await page.getByLabel('Starting time').inputValue(), '18:00');
     const date = page.getByLabel('First session date');
+    await checkLabelLayout('Campaign name', 'GM Discord handle', 'Starting session number', 'First session date', 'Campaign timezone');
+    assert.match(await page.locator('#rule-dates-help').innerText(), /first session sets the weekday/i);
     const zone = page.getByLabel('Campaign timezone');
     const dst = page.getByRole('checkbox', { name: 'DST', exact: true });
     await date.fill('2026-01-02');
@@ -239,6 +275,12 @@ test(
     const startNumber = page.getByLabel('Starting session number', { exact: true });
     assert.equal(await startNumber.isDisabled(), true);
     assert.equal(await marker(startNumber).isVisible(), false);
+    const changeRecurrence = page.getByRole('checkbox', { name: 'Change recurrence' });
+    await changeRecurrence.check();
+    await checkLabelLayout('Change starts', 'First session date', 'Starting time', 'Campaign timezone', 'Duration (minutes)', 'Repeats');
+    assert.equal(await date.getAttribute('aria-describedby'), 'rule-dates-help');
+    assert.match(await page.locator('#rule-dates-help').innerText(), /old schedule stops applying.*same date unless you want a break/);
+    await changeRecurrence.uncheck();
     assert.equal(await prefix.inputValue(), 'Act I:');
     await prefix.fill('Act II:');
     await page.getByText('Foundry', { exact: true }).click();
@@ -263,6 +305,20 @@ test(
     await page.reload();
     await page.getByRole('heading', { name: c.name, exact: true }).waitFor();
     assert.equal(await auditTab.count(), 0);
+
+    timezone = 'America/Argentina/ComodRivadavia';
+    await page.reload();
+    const extraSession = page.locator('details.panel').filter({ hasText: 'Add an extra session date' });
+    await extraSession.locator('summary').click();
+    const desktop = page.viewportSize();
+    await page.setViewportSize({ ...desktop, width: 560 });
+    await extraSession.getByText(`Timezone: ${timezone}`, { exact: true }).waitFor();
+    const extraDate = await measureLabel('Date and time', extraSession);
+    const extraDuration = await measureLabel('Duration (minutes)', extraSession);
+    assert.ok(extraDate.lines === 1 && extraDate.starAttached);
+    assert.ok(extraDate.left < extraDuration.left && Math.abs(extraDate.top - extraDuration.top) < 1);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize(desktop);
 
     await page.unrouteAll();
     await page.goto(base);

@@ -129,7 +129,7 @@ export function Form({ onSave, children, label = 'Save', className }) {
   );
 }
 export function RequiredMarker() {
-  return <span className="required-marker" aria-hidden="true"> *</span>;
+  return <span className="required-marker" aria-hidden="true">&nbsp;*</span>;
 }
 export function Field({ label, children, ...props }) {
   const labelId = useId();
