@@ -228,6 +228,9 @@ footer span,
   background: linear-gradient(145deg, #2d2333, #201c24);
   box-shadow: 0 4px 16px #0003;
 }
+.session-selected {
+  border-color: var(--gold);
+}
 .card.campaign:hover {
   border-color: var(--gold);
 }

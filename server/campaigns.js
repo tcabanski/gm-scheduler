@@ -58,6 +58,49 @@ export function recurrenceSummary(rules, nextDate, now, timezone) {
 
 export const slotOrder = [{ startsAt: 'asc' }, { date: 'asc' }];
 const slotInclude = { content: true };
+const reverseSlotOrder = [{ startsAt: 'desc' }, { date: 'desc' }];
+const campaignSlotView = (c, now, row, latestId) => ({
+  ...slotView(row),
+  canEditSlot: c.status !== 'ended' && row.startsAt > now && !locked(row),
+  canSkip: c.status !== 'ended' && !locked(row) && (row.startsAt > now || row.id === latestId),
+});
+
+async function slotFocus(tx, c, now, around, latestId) {
+  const target = v.uuid.safeParse(around);
+  if (!target.success) return null;
+
+  const where = { campaignId: c.id, cancelled: false };
+  if (c.status === 'ended') {
+    // Match the calendar cutoff: unused slots stay hidden even after their start passes.
+    const archive = await tx.audit.findFirst({
+      where: { campaignId: c.id, action: 'campaign.updated', detail: { path: ['status'], equals: 'ended' } },
+      orderBy: { at: 'asc' },
+      select: { at: true },
+    });
+    where.startsAt = { lte: archive?.at ?? now };
+  }
+  const selected = await tx.slot.findFirst({ where: { ...where, id: target.data }, include: slotInclude });
+  if (!selected) return null;
+
+  const neighbors = (op, orderBy) => tx.slot.findMany({
+    where: {
+      ...where,
+      OR: [
+        { startsAt: { [op]: selected.startsAt } },
+        { startsAt: selected.startsAt, date: { [op]: selected.date } },
+      ],
+    },
+    orderBy,
+    take: 2,
+    include: slotInclude,
+  });
+  const [before, after] = await Promise.all([neighbors('lt', reverseSlotOrder), neighbors('gt', slotOrder)]);
+  return {
+    earlier: before[0]?.id ?? null,
+    later: after[0]?.id ?? null,
+    rows: [...before.reverse(), selected, ...after].map((s) => campaignSlotView(c, now, s, latestId)),
+  };
+}
 const castOrder = [{ retired: 'asc' }, { isGm: 'desc' }, { discordName: 'asc' }];
 const createSchema = z.strictObject({
   ...v.metadata,
@@ -299,7 +342,7 @@ export function campaignRoutes(router, db) {
     const where = { campaignId: c.id, cancelled: false };
     const latest = await tx.slot.findFirst({
       where: { ...where, startsAt: { lte: now } },
-      orderBy: [{ startsAt: 'desc' }, { date: 'desc' }],
+      orderBy: reverseSlotOrder,
       include: slotInclude,
     });
     const next = await tx.slot.findMany({
@@ -310,16 +353,15 @@ export function campaignRoutes(router, db) {
     });
     const cast = await tx.castMember.findMany({ where: { campaignId: c.id }, orderBy: castOrder });
     const { settings, gmId, ...safe } = c;
-    const view = (row) => ({
-      ...slotView(row),
-      canEditSlot: c.status !== 'ended' && row.startsAt > now && !locked(row),
-      canSkip: c.status !== 'ended' && !locked(row),
-    });
+    const view = (row) => campaignSlotView(c, now, row, latest?.id);
     return {
       ...safe,
       cast,
       latest: latest && view(latest),
       next: next.map(view),
+      ...(req.query.around !== undefined
+        ? { focus: await slotFocus(tx, c, now, req.query.around, latest?.id) }
+        : {}),
       ...(req.admin
         ? {
             settings: v.settingsView(settings),
@@ -431,23 +473,19 @@ export function campaignRoutes(router, db) {
             ? { skipped: false, startsAt: { lte: now } }
             : { skipped: false, startsAt: { gt: now } }),
       },
-      orderBy: type === 'upcoming' ? slotOrder : [{ startsAt: 'desc' }, { date: 'desc' }],
+      orderBy: type === 'upcoming' ? slotOrder : reverseSlotOrder,
       skip: offset,
       take: limit + 1,
       include: slotInclude,
     });
     const latest = await tx.slot.findFirst({
       where: { ...where, startsAt: { lte: now } },
-      orderBy: [{ startsAt: 'desc' }, { date: 'desc' }],
+      orderBy: reverseSlotOrder,
     });
     return {
       rows: slots
         .slice(0, limit)
-        .map((s) => ({
-          ...slotView(s),
-          canEditSlot: c.status !== 'ended' && s.startsAt > now && !locked(s),
-          canSkip: c.status !== 'ended' && !locked(s) && (s.startsAt > now || s.id === latest?.id),
-        })),
+        .map((s) => campaignSlotView(c, now, s, latest?.id)),
       more: slots.length > limit,
     };
   });

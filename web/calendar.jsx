@@ -4,6 +4,11 @@ import { Badge, Check, State, useLoad } from './common.jsx';
 import './calendar.css';
 
 const date = (value) => Temporal.PlainDate.from(value);
+function calendarDate(query) {
+  const values = query.getAll('date');
+  if (values.length !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(values[0])) return '';
+  try { return date(values[0]).toString(); } catch { return ''; }
+}
 const minute = 60_000;
 const clock = { hour: 'numeric', minute: '2-digit' };
 const zoned = (ms, zone) => Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(zone);
@@ -11,6 +16,13 @@ const crossesOffset = (from, to, zone) => zoned(from, zone).offsetNanoseconds !=
 const tickLabel = new Intl.DateTimeFormat(undefined, { hour: 'numeric', timeZone: 'UTC' });
 const session = (row) => row.number == null ? (row.skipped ? 'Skipped' : 'Unnumbered') : `Session ${row.number}`;
 const filters = ['skipped', 'paused', 'setup'];
+export function calendarContext(search) {
+  const query = new URLSearchParams(search);
+  const date = calendarDate(query);
+  const requested = query.get('show')?.split(',') ?? [];
+  const show = filters.filter(flag => requested.includes(flag)).join(',');
+  return { ...(date && { date }), ...(show && { show }) };
+}
 const monthLabel = (day) => day.toLocaleString(undefined, { month: 'long' });
 const outside = (day, min, max) => day < min || day > max;
 const clamp = (day, min, max) => day < min ? min : day > max ? max : day;
@@ -54,7 +66,7 @@ function calendarDay(day, zone, rows) {
   return { day, slots, clockChange: end - start !== 1440 * minute };
 }
 
-function SessionDialog({ row, zone, close }) {
+function SessionDialog({ row, zone, context, close }) {
   const dialog = useRef(null);
   useEffect(() => { dialog.current.showModal(); }, []);
   const options = { ...clock, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: zone };
@@ -77,7 +89,8 @@ function SessionDialog({ row, zone, close }) {
         <dt>Duration</dt><dd>{row.duration} minutes</dd>
       </dl>
       <div className="actions">
-        <a className="button primary" href={`/campaigns/${encodeURIComponent(row.campaignId)}`}>Open campaign</a>
+        <a className="button primary" href={`/campaigns/${encodeURIComponent(row.campaignId)}?${new URLSearchParams({ around: row.id, ...context })}`}
+          onClick={() => dialog.current.close()}>View in campaign</a>
         <form method="dialog"><button autoFocus>Close</button></form>
       </div>
     </dialog>
@@ -172,8 +185,20 @@ function Timeline({ week, zone, included, open }) {
 }
 
 function CalendarWeek({ api, zone, initial }) {
-  const [anchor, setAnchor] = useState('');
-  const [included, setIncluded] = useState({});
+  const [origin] = useState(() => calendarContext(location.search));
+  const [anchor, setAnchor] = useState(() => origin.date ? clamp(origin.date, initial.minDate, initial.maxDate) : '');
+  const [included, setIncluded] = useState(() =>
+    Object.fromEntries((origin.show?.split(',') ?? []).map(flag => [flag, true])),
+  );
+  const show = filters.filter(flag => included[flag]).join(',');
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (anchor) url.searchParams.set('date', anchor);
+    else url.searchParams.delete('date');
+    if (show) url.searchParams.set('show', show);
+    else url.searchParams.delete('show');
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+  }, [anchor, show]);
   const [selected, select] = useState(null);
   const state = useLoad(async () => ({
     anchor, week: anchor ? await api(`/admin/calendar?date=${anchor}`) : initial,
@@ -223,7 +248,8 @@ function CalendarWeek({ api, zone, initial }) {
       <State state={visible}>
         {({ week }) => <Timeline week={week} zone={zone} included={included} open={select} />}
       </State>
-      {selected && <SessionDialog row={selected} zone={zone} close={() => select(null)} />}
+      {selected && <SessionDialog row={selected} zone={zone}
+        context={{ date: view.toString(), ...(show && { show }) }} close={() => select(null)} />}
     </>
   );
 }

@@ -225,7 +225,10 @@ test('calendar separates campaign state from skipped games and stacks overlappin
     assert.ok(a.y + a.height <= b.y || b.y + b.height <= a.y);
   }
   await game('First game').click();
-  assert.ok((await page.getByRole('dialog').textContent()).includes(rows[0].title.trim()));
+  const dialog = page.getByRole('dialog');
+  assert.ok((await dialog.textContent()).includes(rows[0].title.trim()));
+  assert.equal(await dialog.getByRole('link', { name: 'View in campaign' }).getAttribute('href'),
+    `${campaignPath}?around=${rows[0].id}&date=${calendarWeek.today}`);
 });
 
 async function assertCalendarRange(card, expected) {
@@ -289,6 +292,7 @@ test('calendar navigation crosses years and stops at retained history and the la
   });
   const displayed = date => page.locator(`time[datetime="${date}"]`).waitFor();
   await displayed('2026-12-28');
+  const historyLength = await page.evaluate(() => history.length);
   await button(page, 'Next week').click();
   await displayed('2027-01-04');
   await button(page, 'Previous week').click();
@@ -312,6 +316,91 @@ test('calendar navigation crosses years and stops at retained history and the la
   assert.ok(await button(page, 'Next week').isDisabled());
   await button(page, 'This week').click();
   await displayed(calendarWeek.today);
+  assert.equal(await page.evaluate(() => history.length), historyLength);
+  const path = page.url().split('?')[0];
+  for (const [query, visible, normalized] of [
+    ['2027-02-30', calendarWeek.today, null],
+    ['2020-01-01', calendarWeek.minDate, calendarWeek.minDate],
+    ['2030-01-01', calendarWeek.maxDate, calendarWeek.maxDate],
+  ]) {
+    await page.goto(`${path}?date=${query}`);
+    await displayed(visible);
+    assert.equal(new URL(page.url()).searchParams.get('date'), normalized);
+  }
+});
+
+test('calendar opens a focused schedule, keeps its week and reloads the focus after edits', async t => {
+  const c = campaign();
+  const target = Object.assign(c.next[0], { startsAt: '2027-01-05T04:00:00Z' });
+  const earlier = { ...target, id: '00000000-0000-4000-8000-000000000006', startsAt: '2026-11-03T04:00:00Z',
+    number: null, skipped: true, canEditSlot: false, canSkip: false, content: null };
+  const origin = '2027-01-04';
+  const { page, base } = await fixture(t, { me: account({ admin: true, timezone: 'America/New_York' }), locale: 'en-US', routes: {
+    'GET /admin/calendar': (_request, url) => {
+      const requested = url.searchParams.get('date');
+      assert.ok(requested === null || requested === origin);
+      return reply(requested ? { ...calendarWeek, monday: origin,
+        rows: [{ ...target, campaignId, name: c.name, status: c.status, title: target.content.title }] }
+        : { ...calendarWeek, rows: [] });
+    },
+    [`GET ${campaignPath}`]: (_request, url) => {
+      const around = url.searchParams.get('around');
+      if (around === null) return reply(c);
+      const rows = [earlier, target];
+      const focus = around === target.id ? { rows, earlier: earlier.id, later: null }
+        : around === earlier.id ? { rows, earlier: null, later: target.id } : null;
+      return reply({ ...c, focus });
+    },
+    [`PATCH ${slotPath}`]: request => {
+      Object.assign(target, request.postDataJSON());
+      return reply({ ok: true });
+    },
+  } });
+  const calendar = `${base}/admin/calendar`;
+  const focused = (id) => `${base}${campaignPath}?around=${id}&date=${origin}`;
+  const selected = page.getByRole('article').filter({ hasText: 'Selected from calendar' });
+  const calendarSlot = page.getByRole('button').filter({ hasText: c.name }).first();
+  const calendarLink = page.getByRole('link', { name: 'Calendar', exact: true });
+  const open = async () => {
+    await calendarSlot.click();
+    await page.getByRole('dialog').getByRole('link', { name: 'View in campaign' }).click();
+    await page.waitForURL(focused(slotId));
+    await selected.waitFor();
+  };
+  await page.goto(calendar);
+  await button(page, 'Next week').click();
+  await open();
+  await page.getByRole('heading', { name: 'Sessions around January 4, 2027' }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.classList.contains('session-selected'));
+  assert.ok(await page.getByText('Add an extra session date', { exact: true }).isVisible());
+  assert.deepEqual(await page.getByRole('article').getByRole('heading').allTextContents(), ['No session', 'The Crossing']);
+  assert.equal(await page.getByRole('heading', { name: 'Upcoming sessions' }).count(), 0);
+  assert.equal(await button(page, 'Browse further').count(), 0);
+  assert.ok(await button(page, 'Later sessions').isDisabled());
+  await page.goBack();
+  await page.waitForURL(`${calendar}?date=${origin}`);
+  await open();
+  await calendarLink.click();
+  await page.waitForURL(`${calendar}?date=${origin}`);
+  await open();
+  await button(page, 'Earlier sessions').click();
+  await page.waitForURL(focused(earlier.id));
+  await selected.getByRole('heading', { name: 'No session' }).waitFor();
+  assert.ok(await button(page, 'Earlier sessions').isDisabled());
+  await button(page, 'Later sessions').click();
+  await page.waitForURL(focused(slotId));
+  const form = await editSlot(page);
+  await field(form, 'Duration (minutes)').fill('105');
+  await submit(page, 'PATCH', slotPath, () => button(form, 'Save').click());
+  await selected.locator('time').filter({ hasText: '105 min' }).waitFor();
+  assert.ok(await noOverflow(page));
+  await button(page, 'Return to current schedule').click();
+  await page.getByRole('heading', { name: 'Upcoming sessions' }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.has('around'), false);
+  assert.equal(await calendarLink.getAttribute('href'), `/admin/calendar?date=${origin}`);
+  await page.goto(focused('stale'));
+  await page.getByRole('status').filter({ hasText: 'The selected session is no longer available.' }).waitFor();
+  await page.getByRole('heading', { name: 'Upcoming sessions' }).waitFor();
 });
 
 test('dashboard saves the account timezone and uses it on campaign pages', async (t) => {

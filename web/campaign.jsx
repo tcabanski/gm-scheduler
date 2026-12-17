@@ -1,11 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Badge, Check, Field, Form, PageNav, State, Task, useLoad, utc, wall, when } from './common.jsx';
 import { CampaignForm, CastList } from './forms.jsx';
 
-function Session({ row, zone, save, editable }) {
+function Session({ row, zone, save, editable, selected }) {
   const local = wall(row.startsAt, zone);
   return (
-    <article className={`card session ${row.skipped ? 'skipped' : ''}`}>
+    <article
+      className={`card session ${row.skipped ? 'skipped' : ''}${selected ? ' session-selected' : ''}`}
+      ref={selected}
+      tabIndex={selected ? -1 : undefined}
+      aria-describedby={selected ? 'calendar-selection' : undefined}
+    >
+      {selected && <p className="eyebrow" id="calendar-selection">Selected from calendar</p>}
       <div className="session-top">
         <p className="eyebrow">
           {row.skipped ? 'Skipped slot' : `Session ${row.number}`}
@@ -107,7 +113,7 @@ function Browse({ type, path, api, version, session }) {
       {({ rows, more }) => (
         <>
           <div className="stack">
-            {rows.length ? rows.map(session) : <p className="quiet">No sessions on this page.</p>}
+            {rows.length ? rows.map((row) => session(row)) : <p className="quiet">No sessions on this page.</p>}
           </div>
           <div className="actions">
             <button
@@ -185,17 +191,47 @@ function AuditList({ api, path, version, zone }) {
     </State>
   );
 }
-export function Campaign({ id, me, api }) {
+function FocusedSchedule({ focus, target, zone, scheduleUrl, session }) {
+  const selected = useRef(null);
+  useEffect(() => {
+    selected.current.focus({ preventScroll: true });
+    selected.current.scrollIntoView({ block: 'center' });
+  }, []);
+  const heading = new Intl.DateTimeFormat(undefined, { dateStyle: 'long', timeZone: zone });
+  return (
+    <section className="stack">
+      <div className="section-head">
+        <h2>Sessions around {heading.format(new Date(target.startsAt))}</h2>
+        <small>{zone}</small>
+      </div>
+      <div className="actions">
+        <button disabled={focus.earlier == null} onClick={() => location.replace(scheduleUrl(focus.earlier))}>Earlier sessions</button>
+        <button disabled={focus.later == null} onClick={() => location.replace(scheduleUrl(focus.later))}>Later sessions</button>
+        <button onClick={() => location.replace(scheduleUrl())}>Return to current schedule</button>
+      </div>
+      {focus.rows.map((row) => session(row, row.id === target.id ? selected : undefined))}
+    </section>
+  );
+}
+
+export function Campaign({ id, me, api, origin }) {
   const path = `/campaigns/${id}`;
   const [c, setCampaign] = useState(null);
   const [version, setVersion] = useState(0);
   const [tab, setTab] = useState('Schedule');
   const [browse, setBrowse] = useState('');
-  const state = useLoad(() => api(path), [path]);
+  const around = new URLSearchParams(location.search).get('around');
+  // Keep Back one step from the original calendar week while browsing adjacent dates.
+  const scheduleUrl = (slot) => {
+    const query = new URLSearchParams(slot ? { around: slot, ...origin } : origin);
+    return query.size ? `${path}?${query}` : path;
+  };
+  const detailPath = around === null ? path : `${path}?${new URLSearchParams({ around })}`;
+  const state = useLoad(() => api(detailPath), [detailPath]);
   const zone = me.timezone;
   const save = async (suffix, method, data) => {
     await api(`${path}${suffix}`, method, data);
-    setCampaign(await api(path));
+    setCampaign(await api(detailPath));
     setVersion((v) => v + 1);
   };
   return (
@@ -204,8 +240,10 @@ export function Campaign({ id, me, api }) {
         const campaign = c ?? initial;
         const editable = campaign.status !== 'ended';
         const gm = campaign.cast.find((row) => row.isGm && !row.retired);
-        const session = (row) => (
-          <Session key={`${row.id}-${version}`} row={row} zone={zone} save={save} editable={editable} />
+        const focus = around === null ? null : campaign.focus;
+        const target = focus?.rows?.find((row) => row.id === around);
+        const session = (row, selected) => (
+          <Session key={`${row.id}-${version}`} row={row} zone={zone} save={save} editable={editable} selected={selected} />
         );
         return (
           <>
@@ -232,51 +270,60 @@ export function Campaign({ id, me, api }) {
             </nav>
             {tab === 'Schedule' && (
               <div className="stack">
-                <section>
-                  <h2>Latest started</h2>
-                  {campaign.latest ? (
-                    session(campaign.latest)
-                  ) : (
-                    <p className="quiet">No session has started.</p>
-                  )}
-                </section>
-                <section>
-                  <div className="section-head">
-                    <h2>Upcoming sessions</h2>
-                    <small>{zone}</small>
-                  </div>
-                  <div className="stack">
-                    {campaign.next.length ? (
-                      campaign.next.map(session)
-                    ) : (
-                      <p className="quiet">No upcoming sessions.</p>
+                {target ? (
+                  <FocusedSchedule focus={focus} target={target} zone={zone} scheduleUrl={scheduleUrl} session={session} />
+                ) : (
+                  <>
+                    {around !== null && (
+                      <p role="status" className="panel">The selected session is no longer available. Showing the current schedule.</p>
                     )}
-                  </div>
-                </section>
-                <div className="actions">
-                  {[
-                    ['upcoming', 'Browse further'],
-                    ['started', 'Past sessions'],
-                    ['skipped', 'Skipped slots'],
-                  ].map(([key, label]) => (
-                    <button
-                      key={key}
-                      aria-pressed={browse === key}
-                      onClick={() => setBrowse(browse === key ? '' : key)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                {browse && (
-                  <Browse
-                    key={browse}
-                    type={browse}
-                    path={path}
-                    api={api}
-                    version={version}
-                    session={session}
-                  />
+                    <section>
+                      <h2>Latest started</h2>
+                      {campaign.latest ? (
+                        session(campaign.latest)
+                      ) : (
+                        <p className="quiet">No session has started.</p>
+                      )}
+                    </section>
+                    <section>
+                      <div className="section-head">
+                        <h2>Upcoming sessions</h2>
+                        <small>{zone}</small>
+                      </div>
+                      <div className="stack">
+                        {campaign.next.length ? (
+                          campaign.next.map((row) => session(row))
+                        ) : (
+                          <p className="quiet">No upcoming sessions.</p>
+                        )}
+                      </div>
+                    </section>
+                    <div className="actions">
+                      {[
+                        ['upcoming', 'Browse further'],
+                        ['started', 'Past sessions'],
+                        ['skipped', 'Skipped slots'],
+                      ].map(([key, label]) => (
+                        <button
+                          key={key}
+                          aria-pressed={browse === key}
+                          onClick={() => setBrowse(browse === key ? '' : key)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {browse && (
+                      <Browse
+                        key={browse}
+                        type={browse}
+                        path={path}
+                        api={api}
+                        version={version}
+                        session={session}
+                      />
+                    )}
+                  </>
                 )}
                 {editable && (
                   <details className="panel">

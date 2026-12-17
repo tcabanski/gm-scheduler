@@ -252,7 +252,8 @@ test('admin calendar shows the saved timezone, session titles, details and campa
   await visible(game.filter({ hasText: parisTime }));
   await page.locator('details.profile summary').click();
   await game.click();
-  await details.getByRole('link', { name: 'Open campaign' }).click();
+  await details.getByRole('link', { name: 'View in campaign' }).click();
+  await visible(text(article(page, title), 'Selected from calendar'));
   await visible(heading(page, meta.name));
   assert.equal(new URL(page.url()).pathname, `/campaigns/${id}`);
 });
@@ -390,4 +391,47 @@ test('GM adds a one-off session using the account timezone and signs out', async
   await button(page, 'Sign out').click();
   await visible(page.getByRole('link', { name: 'Sign in with Discord' }));
   await call(`${ui}/me`, 401, { as: gm });
+});
+
+test('Calendar opens the chosen occurrence, saves there, and returns to the same week', async t => {
+  const { base, admin, sessions, login, ui, call, post, meta, firstRule, d } =
+    await fixture(t, { staticDir: process.env.TEST_DIST || 'dist' });
+  await login(admin);
+  // Midnight UTC makes today's game the latest started; the sixth upcoming game is six weeks out.
+  const rule = { ...firstRule, effective: d(-7), firstDate: d(-7), localTime: '00:00' };
+  const { id } = await post(201, { ...meta, rule });
+  const path = `${ui}/campaigns/${id}`;
+  const { rows } = await call(`${path}/slots?type=upcoming&limit=10`, 200, { as: admin });
+  const target = rows[5];
+  const page = await signedInPage(t, base, sessions[admin].cookie);
+  await page.goto(`${base}/admin/calendar`);
+  const setup = page.getByRole('checkbox', { name: /setup/i });
+  await setup.check();
+  const slot = page.locator('button.calendar-slot');
+  await visible(slot);
+  for (let i = 0; i < 6; i++) {
+    await button(page, 'Next week').click();
+    await visible(page.locator(`#calendar-${rows[i].date}`));
+  }
+  const viewed = await page.locator('.calendar-heading h2').innerText();
+  await slot.click();
+  await page.getByRole('dialog').getByRole('link', { name: 'View in campaign' }).click();
+  await visible(heading(page, meta.name));
+  assert.equal(new URL(page.url()).searchParams.get('around'), target.id);
+  const cards = page.locator('article.session');
+  assert.deepEqual(await cards.locator('time').evaluateAll(nodes => nodes.map(n => n.dateTime)),
+    rows.slice(3, 8).map(s => s.startsAt));
+  const selected = cards.nth(2);
+  await visible(text(selected, 'Selected from calendar'));
+  await text(selected, 'Edit title or teaser').click();
+  await field(selected, 'Title').fill('The copper gate');
+  await button(selected.locator('details[open]'), 'Save').click();
+  await visible(heading(selected, 'The copper gate'));
+  await button(page, 'Earlier sessions').click();
+  await page.waitForURL(url => url.searchParams.get('around') === rows[4].id);
+  await visible(text(page, 'Selected from calendar'));
+  await page.goBack();
+  await visible(heading(page, viewed));
+  assert.ok(await setup.isChecked());
+  await visible(slot.filter({ hasText: 'The copper gate' }));
 });

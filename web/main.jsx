@@ -16,7 +16,7 @@ import {
 } from './common.jsx';
 import { CampaignForm, ZoneList } from './forms.jsx';
 import { Campaign } from './campaign.jsx';
-import { Calendar } from './calendar.jsx';
+import { Calendar, calendarContext } from './calendar.jsx';
 import './style.css';
 
 function Dashboard({ api, me }) {
@@ -302,6 +302,8 @@ function SignedIn({ initial }) {
   const api = (path, method, data) => request(path, method, data, me.csrf);
   const route = location.pathname;
   const id = /^\/campaigns\/([^/]+)$/.exec(route)?.[1];
+  const origin = id ? calendarContext(location.search) : {};
+  const calendarQuery = new URLSearchParams(origin);
   return (
     <>
       <header className="top">
@@ -319,7 +321,7 @@ function SignedIn({ initial }) {
             <a href="/">Campaigns</a>
             {me.admin && (
               <>
-                <a href="/admin/calendar" aria-current={route === '/admin/calendar' ? 'page' : undefined}>Calendar</a>
+                <a href={calendarQuery.size ? `/admin/calendar?${calendarQuery}` : '/admin/calendar'} aria-current={route === '/admin/calendar' ? 'page' : undefined}>Calendar</a>
                 <a href="/admin/processing">Processing</a>
                 <a href="/admin/keys">API keys</a>
               </>
@@ -364,7 +366,7 @@ function SignedIn({ initial }) {
       <main id="main">
         <ZoneList />
         {id ? (
-          <Campaign id={id} me={me} api={api} />
+          <Campaign id={id} me={me} api={api} origin={origin} />
         ) : route === '/' ? (
           <Dashboard api={api} me={me} />
         ) : !me.admin ? (
