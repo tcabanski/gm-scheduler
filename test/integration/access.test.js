@@ -52,6 +52,7 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
   const lookup = `${ui}/admin/discord-channels/${admin}`;
   const timezone = { timezone: 'Asia/Tokyo' };
   const player = { discordName: 'player.fixture', characterName: 'Rook' };
+  const attendancePlayer = await call(`${c}/cast`, 200, { as: gm, method: 'POST', body: { discordName: 'attendance.fixture', characterName: 'Attendance' } });
 
   const localFetch = globalThis.fetch;
   const discord = t.mock.fn(() => new Response(null, { status: 403 }));
@@ -78,6 +79,12 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
     ['session', 'GET', `${ui}/me`, 200],
     ['session', 'PATCH', `${ui}/me`, 200, timezone],
     ['session', 'GET', campaigns, 200],
+    ['session', 'GET', `${ui}/notifications`, 200],
+    ['session', 'POST', `${ui}/notifications`, 200, { enabled: false }],
+    ['session', 'GET', `${ui}/attendance`, 200],
+    ['attendance', 'PUT', `${ui}/attendance/${slot.id}`, 200, { out: false, castId: attendancePlayer.id }],
+    ['admin', 'GET', `${ui}/admin/discord`, 200],
+    ['admin', 'PUT', `${ui}/admin/discord`, 200, { guildId: admin, channelId: other, timezone: 'UTC', hour: 8 }],
     ['admin', 'POST', campaigns, 201, { ...setup, name: 'Another GM campaign' }],
     ['owner', 'GET', c, 200],
     ['campaignAdmin', 'PATCH', c, 200, { ...meta, status: 'active' }],
@@ -106,12 +113,12 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
   checkMatrix(ui, routes);
   for (const [policy, method, path, ok, body] of routes) {
     const options = { method, body };
-    const local = policy === 'owner' || policy === 'campaignAdmin';
+    const local = policy === 'owner' || policy === 'campaignAdmin' || policy === 'attendance';
     await deny(call, path, 401, signIn, options);
     if (policy === 'session') {
       if (method !== 'POST') await call(path, ok, { ...options, as: other });
     } else {
-      await deny(call, path, local ? 404 : 403, local ? notFound : forbidden, { ...options, as: other });
+      await deny(call, path, local ? 404 : 403, policy === 'attendance' ? 'Session not found' : local ? notFound : forbidden, { ...options, as: other });
     }
     const adminOnly = policy === 'admin' || policy === 'campaignAdmin';
     if (adminOnly) await deny(call, path, 403, forbidden, { ...options, as: gm });
@@ -120,6 +127,16 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
       await deny(call, path, 403, 'Invalid CSRF token or origin', { ...options, as, headers: { 'x-csrf-token': '' } });
     }
     const result = await call(path, ok, { ...options, as });
+    if (policy === 'attendance') {
+      await deny(call, path, 403, 'Invalid CSRF token or origin', { ...options, as: admin, headers: { 'x-csrf-token': '' } });
+      await call(path, ok, { ...options, as: admin });
+    }
+    if (path === `${ui}/attendance`) {
+      const all = await call(path, ok, { as: admin });
+      assert.deepEqual([...new Set(all.map(row => row.campaignId))].sort(), [id, ownId].sort());
+      assert.ok(all.every(row => row.gm));
+      assert.deepEqual(await call(path, ok, { as: other }), []);
+    }
     if (path === lookup) assert.deepEqual(result, channels);
     if (path === keys && method === 'GET') {
       for (const row of result) assert.deepEqual(Object.keys(row).sort(), ['createdAt', 'id', 'label', 'revokedAt', 'scopes']);
@@ -156,8 +173,13 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
         await call(`${own}/cast/${detail.cast[0].id}`, 200, { as: admin, method: 'PATCH', body: { realName: 'GM only' } });
       }
       if (path === campaigns) assert.deepEqual(result.map(row => row.id), [ownId]);
+      if (path === `${ui}/attendance` && method === 'GET') {
+        assert.ok(result.length && result.every(row => row.campaignId === ownId && row.gm));
+      }
     } else if (policy === 'admin') {
       await deny(call, path, 403, forbidden, options);
+    } else if (policy === 'attendance') {
+      await deny(call, path, 404, 'Session not found', options);
     } else {
       await deny(call, path, 404, notFound, options);
       if (policy === 'campaignAdmin') await deny(call, own + path.slice(c.length), 403, forbidden, options);

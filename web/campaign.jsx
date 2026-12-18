@@ -414,6 +414,7 @@ export function Campaign({ id, me, api, origin }) {
               <p className="eyebrow">{campaign.shortName}</p>
               <div className="section-head"><h1>{campaign.name}</h1><Badge status={campaign.status === 'ended' ? 'Archived' : campaign.status} /></div>
               <p className="quiet">{campaign.system} · GM {gm?.discordName ?? 'Not assigned'} · {zone}</p>
+              {campaign.status === 'active' && !me.playerOnly && (me.admin || gm?.discordId === me.id) && <a className="button" href={`/attendance?${new URLSearchParams({ campaign: id })}`}>Manage attendance</a>}
               {campaign.description && <p className="prose">{campaign.description}</p>}
             </header>
             <nav className="tabbar" aria-label="Campaign sections">

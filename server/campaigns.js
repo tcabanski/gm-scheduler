@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import * as v from './input.js';
+import { attendance, queueAttendance } from './attendance.js';
 import { assertSkippable, horizon, localDate, locked, numbering, occurrences, reconcile, renumber } from './schedule.js';
 
 export const fail = (status, message) => {
@@ -166,14 +167,16 @@ async function checkSettings(tx, settings, status, id, checkFolder = true) {
     });
     if (duplicate) conflict('Obsidian campaign folder', duplicate);
   }
-  if (status !== 'active' || ![settings.foundryWorld, settings.recordingChannelId].some((s) => s?.trim())) return;
   // ponytail: one registry lock and scan; index claims if the registry grows. Read again after locking under ReadCommitted.
   await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('gm-scheduler:active-settings'), 0)`;
+  if (settings.schedulingChannelId && await tx.discordGuild.findFirst({ where: { channelId: settings.schedulingChannelId } }))
+    fail(409, 'Campaign scheduling channel cannot be a Discord global channel');
+  if (status !== 'active' || ![settings.foundryWorld, settings.recordingChannelId, settings.schedulingChannelId].some((s) => s?.trim())) return;
   const active = await tx.campaign.findMany({
     where: { ...others, status: 'active' },
     select: { id: true, name: true, settings: true },
   });
-  for (const [key, label] of [['foundryWorld', 'Foundry world ID'], ['recordingChannelId', 'Recording channel ID']]) {
+  for (const [key, label] of [['foundryWorld', 'Foundry world ID'], ['recordingChannelId', 'Recording channel ID'], ['schedulingChannelId', 'Scheduling channel ID']]) {
     const value = fold(settings[key]);
     const duplicate = value && active.find((c) => fold(c.settings[key]) === value);
     if (duplicate) conflict(label, duplicate);
@@ -183,8 +186,10 @@ async function checkSettings(tx, settings, status, id, checkFolder = true) {
 export async function castConflict(tx, campaignId, data, excludeId) {
   const cast = await tx.castMember.findMany({
     where: { campaignId, retired: false, ...(excludeId ? { id: { not: excludeId } } : {}) },
-    select: { discordName: true, characterName: true },
+    select: { discordName: true, characterName: true, discordId: true },
   });
+  if (data.discordId && cast.some(row => row.discordId === data.discordId))
+    return 'Discord ID already used by an active cast member.';
   for (const [key, label] of [['discordName', 'Discord username'], ['characterName', 'Character name']]) {
     if (data[key] === undefined) continue;
     const match = cast.find((row) => fold(row[key]) === fold(data[key]));
@@ -291,7 +296,7 @@ async function restorePreview(tx, c, now, slot, slots) {
     const next = plan.get(s.id);
     if (next === s.number) continue;
     const startsAt = s.startsAt.toISOString();
-    changes.push([s.date, startsAt, s.number, next]);
+    changes.push([s.date, startsAt, s.number, next, s.duration]);
     if (next !== number && current.has(next) && current.get(next) !== startsAt) shifted++;
   }
   const preview = {
@@ -304,9 +309,64 @@ async function restorePreview(tx, c, now, slot, slots) {
   };
   changes.sort(([a], [b]) => a.localeCompare(b)); // Campaign dates are unique.
   const revision = createHash('sha256')
-    .update(JSON.stringify([slot.id, preview, content?.teaser, changes]))
+    .update(JSON.stringify([slot.id, preview, content?.teaser, changes, await attendance(tx, c, slot)]))
     .digest('hex');
   return { ...preview, revision };
+}
+
+async function applySkip(tx, c, now, slot, actor, skipped) {
+  if (slot.skipped === skipped) return false;
+  await tx.slot.update({ where: { id: slot.id }, data: { skipped } });
+  await renumber(tx, c, now, slot.id);
+  await audit(tx, c, actor, skipped ? 'slot.skipped' : 'slot.restored', {
+    id: slot.id,
+    date: slot.date,
+    number: slot.number,
+  });
+  await queueAttendance(tx, c, slot, actor, skipped ? 'skip' : 'restore');
+  return true;
+}
+
+// Call inside campaignTx, with a fresh slot from that transaction.
+export async function discordDecision(tx, c, slot, actor, action, revision, admins) {
+  if (actor !== c.gmId && !admins?.has(actor)) fail(403, 'Only the assigned GM or scheduler admin can change the schedule');
+  if (slot.campaignId !== c.id) fail(404, 'Session not found');
+  if (action !== 'skip' && action !== 'restore') fail(400, 'Invalid schedule decision');
+  const now = new Date();
+  if (c.status !== 'active' || slot.cancelled || slot.startsAt <= now)
+    fail(409, 'Only future active sessions can change through Discord');
+  const slots = await tx.slot.findMany({ where: { campaignId: c.id } });
+  assertSkippable(slots, slot, now);
+  const skipped = action === 'skip';
+  if (slot.skipped === skipped) fail(409, 'Session skip status already changed');
+  const state = await attendance(tx, c, slot);
+  let fingerprint, summary, movement;
+  if (skipped) {
+    const plan = numbering(slots.map(s => s.id === slot.id ? { ...s, skipped: true } : s), c.startNumber, now, slot.id);
+    const changes = slots.filter(s => plan.get(s.id) !== s.number)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map(s => [s.id, s.startsAt.toISOString(), s.number, plan.get(s.id), s.duration]);
+    const content = slot.number === null ? null : await tx.content.findUnique({
+      where: { campaignId_number: { campaignId: c.id, number: slot.number } },
+      select: { title: true, teaser: true },
+    });
+    fingerprint = [changes, content];
+    const destination = slot.number === null ? null : slots.find(s => plan.get(s.id) === slot.number);
+    movement = `Session ${slot.number} and its title ${destination ? `move to ${destination.date}` : 'remain unscheduled'}. ${changes.filter(([id]) => id !== slot.id).length} later sessions renumbered.`;
+    summary = `Skip session ${slot.number} on ${slot.date}${content?.title ? ` (${content.title})` : ''}? ${state.count}/${state.total} attending. ${movement}`;
+  } else {
+    const preview = await restorePreview(tx, c, now, slot, slots);
+    fingerprint = preview.revision;
+    const source = slots.find(s => s.number === preview.number && !s.cancelled);
+    movement = `Session ${preview.number} and its title ${source ? `move from ${source.date}` : 'return'} to ${slot.date}. ${preview.shifted} later sessions shifted${preview.shifted ? ': their numbers and titles shift to earlier dates; following dates receive higher numbers' : ''}.`;
+    summary = `Restore session ${preview.number} on ${slot.date}${preview.title ? ` (${preview.title})` : ''}? ${state.count}/${state.total} attending. ${movement}`;
+  }
+  const current = createHash('sha256')
+    .update(JSON.stringify([slot.id, action, actor, slot.startsAt.toISOString(), slot.duration, fingerprint, state]))
+    .digest('base64url').slice(0, 20);
+  if (revision === undefined) return { revision: current, summary, movement };
+  if (revision !== current) fail(409, 'The schedule, session details or attendance changed.');
+  return applySkip(tx, c, now, slot, actor, skipped);
 }
 
 export function campaignRoutes(router, db) {
@@ -466,7 +526,7 @@ export function campaignRoutes(router, db) {
       });
       await tx.castMember.create({ data: { campaignId: c.id, ...gm } });
     } else if (currentGm && handle !== currentGm.discordName) {
-      await checkCast(tx, c.id, { discordName: handle }, currentGm.id);
+      await checkCast(tx, c.id, { discordName: handle, discordId: c.gmId }, currentGm.id);
       await tx.castMember.update({ where: { id: currentGm.id }, data: { discordName: handle } });
     }
     const updated = await tx.campaign.update({ where: { id: c.id }, data: { ...data, settings } });
@@ -500,7 +560,7 @@ export function campaignRoutes(router, db) {
     await audit(tx, c, req.actor, 'cast.added', { id: row.id, name: row.discordName });
     return row;
   });
-  route('patch', '/cast/:member', async (req, tx, c) => {
+  route('patch', '/cast/:member', async (req, tx, c, now) => {
     editable(c);
     const member = await tx.castMember.findFirst({
       where: { id: v.parse(v.uuid, req.params.member), campaignId: c.id },
@@ -517,7 +577,15 @@ export function campaignRoutes(router, db) {
     } else {
       data = v.parse(v.cast.extend({ retired: z.boolean() }), req.body);
       data.realName ||= data.discordName;
+      if (data.discordId === undefined) data.discordId = member.discordId;
       if (!data.retired) await checkCast(tx, c.id, data, member.id);
+      // Do not transfer a previous player's future private reasons to a new identity.
+      if (data.discordId !== member.discordId || (data.retired && !member.retired)) {
+        const slots = await tx.slot.findMany({
+          where: { campaignId: c.id, startsAt: { gt: now } }, select: { id: true },
+        });
+        await tx.absence.deleteMany({ where: { castId: member.id, slotId: { in: slots.map(s => s.id) } } });
+      }
     }
     const row = await tx.castMember.update({ where: { id: member.id }, data });
     await audit(tx, c, req.actor, 'cast.updated', {
@@ -660,15 +728,7 @@ export function campaignRoutes(router, db) {
     ) {
       fail(409, 'The schedule or session details changed.');
     }
-    if (slot.skipped !== skipped) {
-      await tx.slot.update({ where: { id: slot.id }, data: { skipped } });
-      await renumber(tx, c, now, slot.id);
-      await audit(tx, c, req.actor, skipped ? 'slot.skipped' : 'slot.restored', {
-        id: slot.id,
-        date: slot.date,
-        number: slot.number,
-      });
-    }
+    await applySkip(tx, c, now, slot, req.actor, skipped);
     return { ok: true };
   });
   route('patch', '/content/:number', async (req, tx, c) => {

@@ -570,6 +570,23 @@ dd {
 .create > summary:hover { color: #21191c; }
 .configure-fields { display: grid; gap: 1rem; }
 .campaign-status-panel { border-top: 2px solid var(--gold); }
+.notification-settings { border-block: 1px solid var(--edge); margin-block: 1rem; padding-block: 0.65rem 1rem; }
+.profile-panel { max-height: min(75dvh, 36rem); overflow-y: auto; }
+.campaign-channel-settings { margin-top: 1rem; }
+.campaign-channel-list { list-style: none; padding: 0; margin: 0; }
+.campaign-channel-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.65rem; padding-block: 0.65rem; border-top: 1px solid var(--edge); }
+.campaign-channel-list li span { flex: 1 1 10rem; min-width: 0; }
+.absence-editor .actions + .panel { margin-top: 0.65rem; }
+.attendance-row > p { margin-block: 0.35rem 0.65rem; }
+.attendance-count { font-variant-numeric: tabular-nums; color: var(--gold); font-weight: 650; }
+.attendance-absences { list-style: none; padding: 0; margin: 0.75rem 0; border-top: 1px solid var(--edge); }
+.attendance-absences li { padding: 0.65rem 0; border-bottom: 1px solid var(--edge); }
+.attendance-absences p { margin: 0.25rem 0 0; }
+.absence-editor .panel { background: var(--paper); padding-block: 0.25rem 0.65rem; }
+.absence-editor .check { font-size: 1rem; }
+.absence-editor .check input { flex: none; }
+.attendance-row summary { min-width: 44px; }
+.entry .hero > .button { margin-inline: 0.25rem; }
 .archive-zone { border-top: 1px solid var(--field); }
 button.danger { color: #ffb5b8; background: #36212b; border-color: #cd868a; }
 @media (max-width: 900px) {

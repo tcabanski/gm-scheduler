@@ -86,7 +86,7 @@ async function fixture(t, { me = account(), routes = {}, locale = 'fr-FR', viewp
   const base = `http://127.0.0.1:${server.address().port}`;
   config.origin = base;
   const page = await openPage(t, { viewport, locale, timezoneId: browserZone, serviceWorkers: 'block' });
-  const handlers = { 'GET /me': me ? reply(me) : error(401, 'Sign in with Discord'), ...routes };
+  const handlers = { 'GET /me': me ? reply(me) : error(401, 'Sign in with Discord'), 'GET /notifications': reply({ enabled: false, failed: false, configured: false }), ...routes };
   let oauthRedirect;
   await page.route('**/*', async (route) => {
     const request = route.request();
@@ -1118,6 +1118,7 @@ test('anonymous landing links to Discord login with the browser timezone', async
   await page.getByRole('heading', { name: 'GM Scheduler', exact: true }).waitFor();
   const signIn = page.getByRole('link', { name: 'Sign in with Discord' });
   assert.equal(await signIn.getAttribute('href'), '/auth/login?tz=Pacific%2FPago_Pago');
+  assert.equal(await page.locator('main a[href^="/auth/login"]').count(), 1);
 });
 
 async function checkLogin(t, gmOnly) {
@@ -1132,6 +1133,30 @@ async function checkLogin(t, gmOnly) {
 
 test('direct login adds the browser timezone before starting Discord OAuth', (t) => checkLogin(t, false));
 test('GM-only login preserves its mode and drops unrelated query parameters', (t) => checkLogin(t, true));
+
+test('normal Discord login opens the schedule for an automatically limited player', async t => {
+  let signedIn = false;
+  const { page, base, oauthRedirect } = await fixture(t, { me: null, routes: {
+    'GET /me': () => signedIn ? reply({ ...account(), playerOnly: true }) : error(401, 'Sign in with Discord'),
+    'GET /attendance': reply([]),
+  } });
+  await page.goto(base);
+  await page.getByRole('link', { name: 'Sign in with Discord' }).click();
+  await page.waitForURL(`${base}/auth/login?tz=Pacific%2FPago_Pago`);
+  assert.match(oauthRedirect(), /^https:\/\/discord\.com\/oauth2\/authorize\?/);
+  signedIn = true; // Simulate the normal OAuth callback's player account projection.
+  await page.goto(base);
+  await page.getByRole('heading', { name: 'Your schedule' }).waitFor();
+  await page.getByText('No upcoming sessions for your assigned campaigns.').waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Campaigns', exact: true }).count(), 0);
+});
+
+test('player login forwards browser timezone and preserves limited mode', async t => {
+  const { page, base, oauthRedirect } = await fixture(t, { me: null });
+  await page.goto(`${base}/auth/login?mode=player&unused=1`, { waitUntil: 'commit' });
+  await page.waitForURL(`${base}/auth/login?tz=Pacific%2FPago_Pago&mode=player`);
+  assert.match(oauthRedirect(), /^https:\/\/discord\.com\/oauth2\/authorize\?/);
+});
 
 test('channel suggestions require a valid guild and are cleared when the guild changes', async t => {
   const guild = '123456789012345678';
@@ -1155,4 +1180,253 @@ test('channel suggestions require a valid guild and are cleared when the guild c
   assert.equal(await suggestion.getAttribute('value'), gmId);
   await input.fill(adminId);
   await suggestion.waitFor({ state: 'detached' });
+});
+
+function attendanceRow(overrides = {}) {
+  return { campaignId, campaignName: 'Fixture Vale', slotId, startsAt: '2099-12-30T18:00:00Z', skipped: false,
+    number: 2, title: 'A long adventure', count: 1, total: 2, gm: false, castId: 'player-1',
+    players: [{ castId: 'player-1', name: 'River' }, { castId: 'player-2', name: 'Ash' }],
+    out: [{ castId: 'player-2', name: 'Ash', reason: '', private: false }], ...overrides };
+}
+
+async function checkLedgerLayout(page) {
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.ok(await noOverflow(page), `Ledger overflows ${width}px`);
+    const targets = await page.locator('main button:visible, main .button:visible, main summary:visible, main select:visible, main textarea:visible, main input:not([type=checkbox]):visible, main .check:visible').evaluateAll(elements => elements.map(el => {
+      const { width, height } = el.getBoundingClientRect();
+      return { text: el.textContent, width, height };
+    }));
+    for (const target of targets) assert.ok(target.height >= 44 && target.width >= 44, `Small control at ${width}px: ${target.text}`);
+  }
+}
+
+test('limited player sees own schedule, preserves optional absence draft on error, edits privacy and marks back in', async t => {
+  const row = attendanceRow({ title: 'A long adventure '.repeat(12), out: [{ castId: 'player-2', name: 'Ash', reason: 'Not for other players', private: true }] });
+  const skipped = attendanceRow({ slotId: 'skip-1', skipped: true, number: null, title: '', startsAt: '2099-12-31T18:00:00Z' });
+  let reject = true;
+  const { page, base } = await fixture(t, { me: { ...account({ admin: true }), playerOnly: true }, routes: {
+    'GET /attendance': () => reply([skipped, row]),
+    [`PUT /attendance/${slotId}`]: request => {
+      const data = request.postDataJSON();
+      assert.equal('castId' in data, false);
+      if (reject) return error(409, 'Attendance changed. Try again.');
+      row.out = row.out.filter(item => item.castId !== row.castId);
+      if (data.out) row.out.push({ castId: row.castId, name: 'River', reason: data.reason, private: data.private });
+      row.count = row.total - row.out.length;
+      return reply({ changed: true });
+    },
+  } });
+  await page.goto(base);
+  await page.getByRole('heading', { name: 'Your schedule' }).waitFor();
+  for (const name of ['Campaigns', 'Calendar', 'Discord settings', 'API keys', 'Processing']) assert.equal(await page.getByRole('link', { name, exact: true }).count(), 0);
+  const card = page.locator('.attendance-row').first();
+  await card.getByText('1/2 expected').waitFor();
+  assert.equal(await card.getByText('Manage player attendance').count(), 0);
+  assert.equal(await card.getByText('Not for other players').count(), 0);
+  assert.equal(await card.getByText('Private reason (player, GM and scheduler admins)', { exact: false }).filter({ visible: true }).count(), 0);
+  assert.equal(await page.getByText('Skipped session', { exact: true }).count(), 1);
+  await page.getByText('1/2 available', { exact: true }).waitFor();
+  await card.getByText('Mark out', { exact: true }).click();
+  assert.equal(await field(card, 'Reason (optional)').getAttribute('maxlength'), '180');
+  await field(card, 'Reason (optional)').fill('Family commitment');
+  const privacy = field(card, 'Only share with GM and scheduler admins');
+  assert.equal(await privacy.isChecked(), false);
+  await checkLedgerLayout(page);
+  let result = await submit(page, 'PUT', `/attendance/${slotId}`, () => button(card, 'Confirm out').click());
+  assert.deepEqual(result, { status: 409, data: { out: true, reason: 'Family commitment', private: false } });
+  await card.getByRole('alert').filter({ hasText: 'Attendance changed.' }).waitFor();
+  assert.equal(await field(card, 'Reason (optional)').inputValue(), 'Family commitment');
+  reject = false;
+  await button(card, 'Confirm out').click();
+  await card.getByText('0/2 expected').waitFor();
+  const markIn = await button(card, 'Mark in').boundingBox();
+  const edit = card.getByText('Edit absence', { exact: true });
+  assert.ok(markIn.y + markIn.height <= (await edit.boundingBox()).y);
+  await edit.click();
+  await field(card, 'Only share with GM and scheduler admins').check();
+  result = await submit(page, 'PUT', `/attendance/${slotId}`, () => button(card, 'Save absence').click());
+  assert.deepEqual(result.data, { out: true, reason: 'Family commitment', private: true, edit: true });
+  await card.getByText('River', { exact: true }).waitFor();
+  await card.getByText('Private reason (player, GM and scheduler admins)', { exact: false }).first().waitFor();
+  result = await submit(page, 'PUT', `/attendance/${slotId}`, () => button(card, 'Mark in').click());
+  assert.deepEqual(result.data, { out: false });
+  await card.getByText('1/2 expected').waitFor();
+  assert.equal(await page.getByText('Skipped session', { exact: true }).count(), 1);
+  await page.goto(`${base}${campaignPath}?tab=configure`);
+  await page.getByRole('alert').filter({ hasText: 'Player access is limited' }).waitFor();
+  await page.goto(`${base}/admin/discord`);
+  await page.getByRole('alert').filter({ hasText: 'Player access is limited' }).waitFor();
+});
+
+test('GM attendance shows private reasons, manages cast, links skip and restore, and includes player assignments', async t => {
+  const row = attendanceRow({ gm: true, castId: null, out: [{ castId: 'player-2', name: 'Ash', reason: 'Private family matter', private: true }] });
+  const rows = [row, attendanceRow({ slotId: 'skip-1', gm: true, skipped: true, startsAt: '2099-12-31T18:00:00Z' }), attendanceRow({ slotId: 'other-1', campaignId: 'other', campaignName: 'Other table', startsAt: '2100-01-01T18:00:00Z' })];
+  let failRead = false;
+  const { page, base } = await fixture(t, { routes: {
+    'GET /attendance': () => failRead ? error(503, 'Offline') : reply(rows),
+    [`PUT /attendance/${slotId}`]: request => {
+      const data = request.postDataJSON();
+      row.out = row.out.filter(item => item.castId !== data.castId);
+      if (data.out) row.out.push({ castId: data.castId, name: 'Ash', reason: data.reason, private: data.private });
+      row.count = 2 - row.out.length;
+      failRead = !data.out;
+      return reply({ changed: true });
+    },
+  } });
+  await page.goto(`${base}/attendance`);
+  const card = page.locator('.attendance-row').first();
+  await card.getByText('Private family matter').waitFor();
+  assert.equal(await card.getByRole('link', { name: 'Open session to skip or edit' }).getAttribute('href'), `${campaignPath}?around=${slotId}`);
+  assert.equal(await page.getByRole('link', { name: 'Open session to restore' }).getAttribute('href'), `${campaignPath}?around=skip-1`);
+  const other = page.locator('.attendance-row').filter({ hasText: 'Other table' });
+  assert.equal(await other.getByRole('link').count(), 0);
+  await field(card, 'Manage player attendance').selectOption('player-2');
+  assert.equal(await card.getByText('Edit absence', { exact: true }).count(), 0);
+  const result = await submit(page, 'PUT', `/attendance/${slotId}`, () => button(card, 'Mark in').click());
+  assert.deepEqual(result.data, { out: false, castId: 'player-2' });
+  await card.getByRole('alert').filter({ hasText: 'Attendance was saved' }).waitFor();
+  assert.ok(await field(card, 'Manage player attendance').isDisabled());
+  failRead = false;
+  await button(card, 'Retry refresh').click();
+  await card.getByText('2/2 expected').waitFor();
+  assert.equal(await card.getByText('Private family matter').count(), 0);
+  await card.getByText('Mark out', { exact: true }).click();
+  assert.equal(await field(card, 'Only share with GM and scheduler admins').count(), 0);
+  assert.equal(await field(card, 'Reason (optional)').getAttribute('maxlength'), '180');
+  await field(card, 'Reason (optional)').fill('GM note');
+  assert.deepEqual((await submit(page, 'PUT', `/attendance/${slotId}`, () => button(card, 'Confirm out').click())).data,
+    { out: true, reason: 'GM note', private: true, castId: 'player-2' });
+  await card.getByText('GM note', { exact: true }).waitFor();
+  assert.equal(await card.getByText('Edit absence', { exact: true }).count(), 0);
+  await page.goto(`${base}/attendance?campaign=${campaignId}`);
+  await page.getByRole('link', { name: 'Show all assigned campaigns' }).waitFor();
+  assert.equal(await other.count(), 0);
+});
+
+test('unrestricted scheduler admin manages attendance without cast membership', async t => {
+  const c = campaign();
+  const row = attendanceRow({ gm: true, castId: null, out: [{ castId: 'player-2', name: 'Ash', reason: 'Private note', private: true }] });
+  const other = attendanceRow({ gm: true, castId: null, slotId: 'other-1', campaignId: 'other', campaignName: 'Other table' });
+  const { page, base } = await fixture(t, { me: account({ admin: true }), routes: {
+    [`GET ${campaignPath}`]: () => reply(c),
+    'GET /attendance': () => reply([row, other]),
+    [`PUT /attendance/${slotId}`]: request => {
+      const data = request.postDataJSON();
+      row.out.push({ castId: data.castId, name: 'River', reason: data.reason, private: data.private });
+      row.count = 0;
+      return reply({ changed: true });
+    },
+  } });
+  await page.goto(`${base}${campaignPath}`);
+  await page.getByRole('link', { name: 'Manage attendance' }).click();
+  const card = page.locator('.attendance-row');
+  await card.getByText('Private note', { exact: true }).waitFor();
+  assert.equal(await card.getByText('Superadmin', { exact: true }).count(), 1);
+  assert.equal(await card.count(), 1);
+  await card.getByText('Mark out', { exact: true }).click();
+  await field(card, 'Manage player attendance').selectOption('player-1');
+  assert.equal(await field(card, 'Only share with GM and scheduler admins').count(), 0);
+  await field(card, 'Reason (optional)').fill('Admin note');
+  await checkLedgerLayout(page);
+  assert.deepEqual((await submit(page, 'PUT', `/attendance/${slotId}`, () => button(card, 'Confirm out').click())).data,
+    { out: true, reason: 'Admin note', private: true, castId: 'player-1' });
+  await card.getByText('Admin note', { exact: true }).waitFor();
+  await page.getByRole('link', { name: 'Show all active campaigns' }).click();
+  await page.getByRole('heading', { name: 'Other table' }).waitFor();
+  assert.equal(await page.locator('.attendance-row').count(), 2);
+  c.status = 'paused';
+  await page.goto(`${base}${campaignPath}`);
+  await page.getByRole('heading', { name: c.name, exact: true }).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Manage attendance' }).count(), 0);
+});
+
+test('scheduler admin in limited GM mode has no attendance without an assignment', async t => {
+  const { page, base } = await fixture(t, { me: account({ id: adminId }), routes: {
+    'GET /attendance': reply([]),
+    'GET /campaigns': reply([]),
+  } });
+  await page.goto(`${base}/attendance`);
+  await page.getByText('No upcoming sessions for your assigned campaigns.').waitFor();
+  assert.equal(await page.getByText('Manage attendance for all active campaigns.').count(), 0);
+  assert.equal(await page.locator('.attendance-row').count(), 0);
+});
+
+test('attendance loading failure retries to empty state', async t => {
+  let offline = true;
+  const { page, base } = await fixture(t, { me: { ...account(), playerOnly: true }, routes: {
+    'GET /attendance': () => offline ? error(503, 'Schedule unavailable') : reply([]),
+  } });
+  await page.goto(base);
+  await page.getByRole('alert').filter({ hasText: 'Schedule unavailable' }).waitFor();
+  offline = false;
+  await button(page, 'Try again').click();
+  await page.getByText('No upcoming sessions for your assigned campaigns.').waitFor();
+});
+
+test('profile DM consent and failed delivery retry are independent of schedule', async t => {
+  let preference = { enabled: false, failed: false, configured: true };
+  let fail = true;
+  const { page, base } = await fixture(t, { routes: {
+    'GET /campaigns': reply([]), 'GET /notifications': () => reply(preference),
+    'POST /notifications': request => {
+      const { enabled } = request.postDataJSON();
+      preference = { enabled, failed: enabled && fail, configured: true };
+      return reply(preference);
+    },
+  } });
+  await page.goto(base);
+  await page.locator('.profile summary').click();
+  const dm = page.locator('.notification-settings');
+  await dm.getByText('Off', { exact: true }).waitFor();
+  assert.deepEqual((await submit(page, 'POST', '/notifications', () => button(dm, 'Enable & send test DM').click())).data, { enabled: true });
+  await dm.getByRole('alert').filter({ hasText: 'could not deliver' }).waitFor();
+  await dm.getByText('Delivery failed', { exact: true }).waitFor();
+  assert.equal(await dm.getByText('On', { exact: true }).count(), 0);
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 640 });
+    await button(dm, 'Retry test DM').scrollIntoViewIfNeeded();
+    assert.ok(await button(dm, 'Retry test DM').evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight && box.height >= 44;
+    }));
+    assert.ok(await noOverflow(page));
+  }
+  await page.getByRole('heading', { name: 'Your campaigns' }).waitFor();
+  fail = false;
+  await button(dm, 'Retry test DM').click();
+  await dm.getByRole('alert').waitFor({ state: 'detached' });
+  await dm.getByText('On', { exact: true }).waitFor();
+  assert.deepEqual((await submit(page, 'POST', '/notifications', () => button(dm, 'Disable DMs').click())).data, { enabled: false });
+  await dm.getByText('Off', { exact: true }).waitFor();
+});
+
+test('admin Discord guild settings default Monday local hour, retain inputs on failure, and upsert', async t => {
+  let reject = true;
+  const { page, base } = await fixture(t, { me: account({ admin: true }), routes: {
+    'GET /admin/discord': reply([]),
+    'GET /campaigns': reply([{ id: campaignId, name: 'Fixture Vale' }]),
+    'PUT /admin/discord': request => reject ? error(400, 'Invalid channel') : reply(request.postDataJSON()),
+  } });
+  await page.goto(`${base}/admin/discord`);
+  await page.getByText('No Discord guilds configured yet.').waitFor();
+  await page.getByText(/24-hour and 1-hour session reminders go to both/).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Configure Fixture Vale' }).getAttribute('href'), `${campaignPath}?tab=configure`);
+  const add = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Add a guild' }) });
+  assert.equal(await field(add, 'Guild timezone').inputValue(), 'America/Chicago');
+  assert.equal(await field(add, 'Monday hour (0–23)').inputValue(), '15');
+  await field(add, 'Discord guild ID').fill(gmId);
+  await field(add, 'Weekly announcement channel ID').fill(adminId);
+  const result = await submit(page, 'PUT', '/admin/discord', () => button(add, 'Add guild').click());
+  assert.deepEqual(result, { status: 400, data: { guildId: gmId, channelId: adminId, timezone: 'America/Chicago', hour: 15 } });
+  await add.getByRole('alert').filter({ hasText: 'Invalid channel' }).waitFor();
+  assert.equal(await field(add, 'Discord guild ID').inputValue(), gmId);
+  reject = false;
+  await button(add, 'Add guild').click();
+  const saved = page.locator('section').filter({ has: page.getByRole('heading', { name: `Guild ${gmId}` }) });
+  await saved.waitFor();
+  await field(saved, 'Monday hour (0–23)').fill('9');
+  assert.equal((await submit(page, 'PUT', '/admin/discord', () => button(saved, 'Save guild settings').click())).data.hour, 9);
+  await saved.getByRole('status').filter({ hasText: 'Saved.' }).waitFor();
+  await checkLedgerLayout(page);
 });

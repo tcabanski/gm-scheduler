@@ -157,3 +157,46 @@ model ApiKey {
   createdAt DateTime  @default(now()) @db.Timestamptz(3)
   revokedAt DateTime? @db.Timestamptz(3)
 }
+
+model Absence {
+  slotId  String
+  castId  String
+  reason  String
+  private Boolean
+
+  @@id([slotId, castId])
+  @@index([castId])
+}
+
+model DiscordGuild {
+  guildId   String @id
+  channelId String
+  timezone  String
+  hour      Int
+}
+
+model DiscordPreference {
+  accountId String    @id
+  enabled   Boolean   @default(false)
+  failed    Boolean   @default(false)
+  enabledAt DateTime? @db.Timestamptz(3)
+}
+
+model DiscordJob {
+  id        String    @id @default(uuid())
+  key       String    @unique
+  kind      String
+  payload   Json
+  due       DateTime  @db.Timestamptz(3)
+  attempts  Int       @default(0)
+  sentAt    DateTime? @db.Timestamptz(3)
+  error     String?
+  messageId String?
+
+  @@index([sentAt, due])
+}
+
+model DiscordReceipt {
+  id        String   @id
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+}

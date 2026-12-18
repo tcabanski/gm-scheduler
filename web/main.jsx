@@ -16,6 +16,7 @@ import {
 import { CampaignForm, ZoneList } from './forms.jsx';
 import { Campaign } from './campaign.jsx';
 import { Calendar, calendarContext } from './calendar.jsx';
+import { Attendance, DiscordSettings, Notifications } from './discord.jsx';
 import './style.css';
 
 function ReadState({ state, retry, children }) {
@@ -309,6 +310,7 @@ function Processing({ api, me }) {
 }
 function SignedIn({ initial }) {
   const [me, set] = useState(initial);
+  const [profileOpened, openProfile] = useState(false);
   const api = (path, method, data) => request(path, method, data, me.csrf);
   const route = location.pathname;
   const id = /^\/campaigns\/([^/]+)$/.exec(route)?.[1];
@@ -328,19 +330,21 @@ function SignedIn({ initial }) {
             <small className="build-label">{__BUILD_VERSION__}</small>
           </div>
           <nav aria-label="Main navigation">
-            <a href="/" aria-current={route === '/' || id ? 'page' : undefined}>Campaigns</a>
-            {me.admin && (
+            {!me.playerOnly && <a href="/" aria-current={route === '/' || id ? 'page' : undefined}>Campaigns</a>}
+            <a href="/attendance" aria-current={route === '/attendance' || me.playerOnly ? 'page' : undefined}>{me.playerOnly ? 'Your schedule' : 'Attendance'}</a>
+            {me.admin && !me.playerOnly && (
               <>
                 <a href={calendarQuery.size ? `/admin/calendar?${calendarQuery}` : '/admin/calendar'} aria-current={route === '/admin/calendar' ? 'page' : undefined}>Calendar</a>
                 <a href="/admin/processing" aria-current={route === '/admin/processing' ? 'page' : undefined}>Processing</a>
                 <a href="/admin/keys" aria-current={route === '/admin/keys' ? 'page' : undefined}>API keys</a>
+                <a href="/admin/discord" aria-current={route === '/admin/discord' ? 'page' : undefined}>Discord settings</a>
               </>
             )}
           </nav>
-            <details className="profile">
+            <details className="profile" onToggle={event => { if (event.currentTarget.open) openProfile(true); }}>
               <summary><span>{me.handle}</span></summary>
               <div className="profile-panel">
-                <p className="quiet">{me.admin ? 'Superadmin · all campaigns' : 'GM · assigned campaigns'}</p>
+                <p className="quiet">{me.playerOnly ? 'Player · assigned campaigns' : me.admin ? 'Superadmin · all campaigns' : 'GM · assigned campaigns'}</p>
                 <Form
                   label="Save timezone"
                   onSave={async (data) =>
@@ -355,6 +359,7 @@ function SignedIn({ initial }) {
                     defaultValue={me.timezone}
                   />
                 </Form>
+                {!me.playerOnly && profileOpened && <Notifications api={api} />}
                 <Task>
                   {(run, busy) => (
                     <button
@@ -376,12 +381,18 @@ function SignedIn({ initial }) {
       </header>
       <main id="main">
         <ZoneList />
-        {id ? (
+        {me.playerOnly ? (
+          route === '/' || route === '/attendance' ? <Attendance api={api} me={me} /> : <p role="alert">Player access is limited to your schedule. <a href="/attendance">Return to your schedule</a></p>
+        ) : route === '/attendance' ? (
+          <Attendance api={api} me={me} />
+        ) : id ? (
           <Campaign id={id} me={me} api={api} origin={origin} />
         ) : route === '/' ? (
           <Dashboard api={api} me={me} />
         ) : !me.admin ? (
           <p role="alert">Superadmin access required.</p>
+        ) : route === '/admin/discord' ? (
+          <DiscordSettings api={api} />
         ) : route === '/admin/keys' ? (
           <Keys api={api} me={me} />
         ) : route === '/admin/calendar' ? (
@@ -414,7 +425,7 @@ function App() {
           <a className="button primary" href={`/auth/login?tz=${encodeURIComponent(browserZone)}`}>
             Sign in with Discord
           </a>
-          <p className="quiet">For campaign GMs and superadmins.</p>
+          <p className="quiet">For campaign GMs, superadmins and players.</p>
         </div>
       </main>
     );
@@ -425,7 +436,7 @@ const loginQuery = new URLSearchParams(location.search);
 if (/^\/auth\/login\/?$/i.test(location.pathname) && !loginQuery.has('tz')) {
   const query = new URLSearchParams({ tz: browserZone });
   const modes = loginQuery.getAll('mode');
-  if (modes.length === 1 && modes[0] === 'gm') query.set('mode', 'gm');
+  if (modes.length === 1 && ['gm', 'player'].includes(modes[0])) query.set('mode', modes[0]);
   location.replace(`/auth/login?${query}`);
 } else {
   createRoot(document.getElementById('root')).render(

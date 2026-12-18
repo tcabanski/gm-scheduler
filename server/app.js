@@ -6,6 +6,8 @@ import { reconcile } from './schedule.js';
 import { adminRoutes, workflowRoutes } from './workflows.js';
 import { HttpError, parse, zone } from './input.js';
 import { z } from 'zod';
+import { mountInteractions } from './interactions.js';
+import { discordUiRoutes } from './discord-ui.js';
 
 export function makeApp(db, config, { staticDir = 'dist' } = {}) {
   const app = express();
@@ -31,6 +33,7 @@ export function makeApp(db, config, { staticDir = 'dist' } = {}) {
     }
     res.json({ ok: true });
   });
+  mountInteractions(app, db, config);
   app.use(['/auth', '/api'], rateLimit(300), express.json({ limit: '32kb' }));
   app.use(['/auth/login', '/auth/callback'], rateLimit(20));
   const login = auth(db, config);
@@ -51,6 +54,7 @@ export function makeApp(db, config, { staticDir = 'dist' } = {}) {
       ...req.session.account,
       csrf: req.session.csrf,
       admin: req.admin,
+      playerOnly: req.playerOnly,
       ...(req.admin
         ? { adminHandle: config.admins.get(req.actor), botLookup: Boolean(config.botToken) }
         : {}),
@@ -61,13 +65,18 @@ export function makeApp(db, config, { staticDir = 'dist' } = {}) {
     res.json(await db.account.update({ where: { id: req.actor }, data }));
   });
   ui.post('/logout', login.logout);
+  discordUiRoutes(ui, db, config);
+  ui.use('/campaigns', (req, res, next) => {
+    if (req.playerOnly) fail(403, 'GM access required');
+    next();
+  });
   campaignRoutes(ui, db);
   adminRoutes(ui, db, config);
   app.use('/api/ui', ui);
   app.use(['/api', '/auth'], (req, res) => fail(404, 'Route not found'));
   if (staticDir) {
     app.use(express.static(resolve(staticDir), { cacheControl: false }));
-    app.get(['/', '/campaigns/:id', '/admin/keys', '/admin/processing', '/admin/calendar'], sendIndex);
+    app.get(['/', '/campaigns/:id', '/admin/keys', '/admin/processing', '/admin/calendar', '/admin/discord', '/attendance'], sendIndex);
   }
   app.use((req, res) => fail(404, 'Page not found'));
   app.use((err, req, res, next) => {

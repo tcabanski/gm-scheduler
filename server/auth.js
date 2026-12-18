@@ -19,6 +19,11 @@ const cookie = (req, key) =>
     ?.slice(key.length + 1);
 const opaque = (value) => typeof value === 'string' && /^[\w-]{43}$/.test(value);
 const gmPrefix = 'gm.';
+const playerPrefix = 'player.';
+const linkedPlayer = (discordId) => ({ discordId, retired: false, isGm: false });
+const hasPlayer = async (db, actor) => Boolean(await db.castMember.findFirst({
+  where: linkedPlayer(actor), select: { id: true },
+}));
 const sessionAge = 7 * 86400000;
 const adminList = z
   .array(z.strictObject({ id: snowflake, handle: name(100) }))
@@ -36,6 +41,7 @@ export async function configFromEnv(env) {
   const clientId = parse(snowflake, env.DISCORD_CLIENT_ID);
   if (!secret || secret.length < 32 || !env.DISCORD_CLIENT_SECRET)
     throw new Error('Set COOKIE_SECRET (32+ characters) and DISCORD_CLIENT_SECRET');
+  const publicKey = env.DISCORD_PUBLIC_KEY ? parse(z.string().regex(/^[0-9a-f]{64}$/i), env.DISCORD_PUBLIC_KEY) : undefined;
   const admins = parse(adminList, JSON.parse(await readFile(env.ADMINS_FILE || 'admins.json', 'utf8')));
   return {
     origin: origin.origin,
@@ -46,6 +52,7 @@ export async function configFromEnv(env) {
     admins: new Map(admins.map((a) => [a.id, a.handle])),
     trustProxy: env.TRUST_PROXY === '1',
     botToken: env.DISCORD_BOT_TOKEN,
+    ...(publicKey ? { publicKey } : {}),
   };
 }
 
@@ -82,8 +89,9 @@ export function auth(db, config) {
     async user(req, res, next) {
       const raw = cookie(req, sessionKey);
       const normal = opaque(raw);
+      const playerOnly = raw?.startsWith(playerPrefix) && opaque(raw.slice(playerPrefix.length));
       const session =
-        (normal || (raw?.startsWith(gmPrefix) && opaque(raw.slice(gmPrefix.length)))) &&
+        (normal || playerOnly || (raw?.startsWith(gmPrefix) && opaque(raw.slice(gmPrefix.length)))) &&
         (await db.loginSession.findUnique({ where: { hash: digest(raw) }, include: { account: true } }));
       if (!session || session.expiresAt <= new Date()) throw new HttpError(401, 'Sign in with Discord');
       req.session = session;
@@ -94,6 +102,9 @@ export function auth(db, config) {
         (req.get('origin') !== config.origin || !equal(req.get('x-csrf-token'), session.csrf))
       )
         throw new HttpError(403, 'Invalid CSRF token or origin');
+      req.gmOnly = raw.startsWith(gmPrefix);
+      req.playerOnly = Boolean(playerOnly || (normal && !req.admin && await hasPlayer(db, req.actor) &&
+        !(await db.campaign.findFirst({ where: { gmId: req.actor }, select: { id: true } }))));
       next();
     },
     start(req, res) {
@@ -102,6 +113,7 @@ export function auth(db, config) {
       const payload = Buffer.from(
         JSON.stringify({
           state, tz: tz.success ? tz.data : 'UTC', exp: Date.now() + 600000, gm: req.query.mode === 'gm',
+          player: req.query.mode === 'player',
         }),
       ).toString('base64url');
       res.cookie(oauthKey, `${payload}.${sign(payload)}`, { ...opts, maxAge: 600000 });
@@ -119,7 +131,7 @@ export function auth(db, config) {
       res.clearCookie(oauthKey, opts);
       if (!payload || !equal(signature, sign(payload)))
         throw new HttpError(400, 'Invalid OAuth state; sign in again');
-      const { state, tz, exp, gm: gmOnly } = JSON.parse(Buffer.from(payload, 'base64url').toString());
+      const { state, tz, exp, gm: gmOnly, player: playerOnly } = JSON.parse(Buffer.from(payload, 'base64url').toString());
       if (
         Date.now() > exp ||
         !equal(req.query.state, state) ||
@@ -155,14 +167,18 @@ export function auth(db, config) {
       }
       const { id, username: handle } = profile;
       const admin = config.admins.has(id);
-      const raw = gmOnly === true && admin ? `${gmPrefix}${token()}` : token();
       const existing = cookie(req, sessionKey);
-      await db.$transaction(async (tx) => {
+      const raw = await db.$transaction(async (tx) => {
         // Use the same campaign locks as roster writes, in ID order before reading the cast.
-        const campaigns = await tx.$queryRaw`SELECT id FROM "Campaign" WHERE "gmId" = ${id} ORDER BY id FOR UPDATE`;
-        if (!admin && !campaigns.length) throw new HttpError(403, 'No campaign assignment');
+        const campaigns = await tx.$queryRaw`SELECT id, "gmId" FROM "Campaign" WHERE "gmId" = ${id} OR id IN (SELECT "campaignId" FROM "CastMember" WHERE "discordId" = ${id} AND NOT retired AND NOT "isGm") ORDER BY id FOR UPDATE`;
+        const gmCampaigns = campaigns.filter((c) => c.gmId === id);
+        const player = await hasPlayer(tx, id);
+        if (!admin && !(playerOnly ? player : gmOnly ? gmCampaigns.length : gmCampaigns.length || player))
+          throw new HttpError(403, 'No campaign assignment');
+        const prefixed = playerOnly || (!admin && !gmCampaigns.length) ? playerPrefix : gmOnly && admin ? gmPrefix : '';
+        const raw = prefixed + token();
         await tx.account.upsert({ where: { id }, create: { id, handle, timezone: tz }, update: { handle } });
-        for (const { id: campaignId } of campaigns) {
+        for (const { id: campaignId } of playerOnly ? [] : gmCampaigns) {
           const gm = await tx.castMember.findFirst({
             where: { campaignId, discordId: id, isGm: true, retired: false },
           });
@@ -186,6 +202,7 @@ export function auth(db, config) {
             expiresAt: new Date(Date.now() + sessionAge),
           },
         });
+        return raw;
       }, { timeout: 20000, isolationLevel: 'ReadCommitted' });
       res.cookie(sessionKey, raw, { ...opts, maxAge: sessionAge });
       res.redirect('/');

@@ -114,6 +114,7 @@ export const metadata = {
 };
 export const cast = z.strictObject({
   discordName: name(100),
+  discordId: snowflake.nullable().optional(),
   realName: text(120).default(''),
   characterName: name(120),
   companions: z

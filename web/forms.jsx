@@ -398,6 +398,7 @@ export function CampaignForm({ campaign, save, api, bot }) {
 const types = ['Familiar', 'Animal Companion', 'Eidolon', 'Other'];
 export function CastForm({ row, save }) {
   const [companions, set] = useState((row?.companions ?? []).map((c, i) => ({ ...c, key: i })));
+  const discordIdHelp = `cast-discord-id-help-${row?.id ?? 'new'}`;
   function update(key, patch) {
     set((rows) => rows.map((c) => (c.key === key ? { ...c, ...patch } : c)));
   }
@@ -411,6 +412,7 @@ export function CastForm({ row, save }) {
             ? {}
             : {
                 discordName: f.get('discordName'),
+                discordId: f.get('discordId') || null,
                 companions: companions.map(({ type, name }) => ({ type, name })),
                 ...(row ? { retired: f.has('retired') } : {}),
               }),
@@ -426,6 +428,25 @@ export function CastForm({ row, save }) {
             required
             defaultValue={row?.discordName}
           />
+        )}
+        {!row?.isGm && (
+          <div>
+            <Field
+              label="Discord user ID (optional)"
+              name="discordId"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              spellCheck={false}
+              pattern="[0-9]{17,20}"
+              title="Enter 17–20 digits"
+              defaultValue={row?.discordId ?? ''}
+              aria-describedby={discordIdHelp}
+            />
+            <p id={discordIdHelp} className="quiet">
+              Required for attendance and login. In Discord, enable Developer Mode, then use Copy User ID on the player’s profile (17–20 digits). Clear to unlink.
+            </p>
+          </div>
         )}
         <Field
           label="Real name"

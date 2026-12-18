@@ -1,17 +1,17 @@
 # GM Scheduler — The Campaign Ledger
 
-A dark, responsive campaign scheduler for Discord-authenticated GMs and superadmins. One Node/Express app serves the Vite build and both APIs; PostgreSQL stores schedules, sessions, audit events and API-key hashes.
+A dark, responsive campaign scheduler for Discord-authenticated players, GMs and superadmins. One Node/Express app serves the Vite build and both APIs; PostgreSQL stores schedules, attendance, sessions, audit events, API-key hashes and Discord delivery state.
 
 ## Quick start with Docker Compose
 
 Use Docker Compose v2 or later. The [container guide](docs/containers.md) covers the network, persistent volume and upgrade behavior. The images use Node.js **26.15.0 LTS** and PostgreSQL **18.7**.
 
 1. Copy `.env.example` to `.env` and `admins.example.json` to `admins.json`. Replace the example admins with your own Discord IDs and handles. Keep both local files out of Git.
-2. Register the exact redirect URL `APP_ORIGIN/auth/callback` in Discord (for local testing, `http://127.0.0.1:3000/auth/callback`). Set `APP_ORIGIN`, `DISCORD_CLIENT_ID`, and `DISCORD_CLIENT_SECRET`. A bot token is optional for channel suggestions.
+2. Register the exact redirect URL `APP_ORIGIN/auth/callback` in Discord (for local testing, `http://127.0.0.1:3000/auth/callback`). Set `APP_ORIGIN`, `DISCORD_CLIENT_ID`, and `DISCORD_CLIENT_SECRET`. For optional channel suggestions or Discord scheduling and attendance interactions, see the [Discord setup guide](docs/discord.md).
 3. Generate **two different** random values with `openssl rand -hex 32` for `POSTGRES_PASSWORD` and `COOKIE_SECRET`. Compose sets `DATABASE_URL` internally. Use an HTTPS origin behind a trusted proxy for remote access.
 4. Run `docker compose config --quiet`, then `docker compose up --build -d`. Check `docker compose ps -a`. Expect a healthy `db`, `migrate` exited with status 0, and a healthy `app` on `127.0.0.1:3000`. Open the configured origin, sign in and create your first campaign. Set it to **active** under **Configure** when ready.
 
-`docker compose down` retains the database. Do not use `-v` unless you intend to erase it. Back up the database before upgrading. To upgrade, check out the new version and repeat step 4.
+`docker compose down` retains the database. Do not use `-v` unless you intend to erase it. Follow the [migration, upgrade and rollback guide](docs/containers.md#upgrade-and-rollback) before changing versions.
 
 ## Local development without Docker
 
@@ -27,7 +27,7 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 - In `.env`, set `DATABASE_URL`, `APP_ORIGIN`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `COOKIE_SECRET` (use the generated value). `APP_ORIGIN` is the browser-facing origin, with HTTPS required except for HTTP loopback.
 - Register **exactly** `<APP_ORIGIN>/auth/callback` in the Discord application's OAuth2 redirects, e.g. `http://127.0.0.1:3000/auth/callback`. The only OAuth scope is `identify`.
 - Edit the ignored `admins.json`: an array of `{ "id": "…", "handle": "…" }` entries. Use Discord Developer Mode → Copy User ID. IDs are strings; handles are display labels, never access checks. `ADMINS_FILE` overrides the path. Restart after editing. Keep any custom file outside version control as well.
-- Optional: `HOST` (default `127.0.0.1`), `PORT` (default `3000`), `TRUST_PROXY=1` (only behind exactly one trusted reverse proxy that replaces forwarded headers), and `DISCORD_BOT_TOKEN` (lookup only; give the bot only necessary read access). Manual guild/channel IDs work without a bot.
+- Optional: `HOST` (default `127.0.0.1`), `PORT` (default `3000`), `TRUST_PROXY=1` (only behind exactly one trusted reverse proxy that replaces forwarded headers), `DISCORD_BOT_TOKEN` (channel suggestions), and `DISCORD_PUBLIC_KEY` (64 hexadecimal characters). Scheduling notifications and interactions require both Discord bot settings; see [Discord setup](docs/discord.md). Web scheduling works without them.
 
 ```sh
 npm run db:deploy       # applies checked-in migrations; run before first start and after upgrades
@@ -37,23 +37,36 @@ npm start
 
 Open `APP_ORIGIN`. For Vite hot reload, set that origin to `http://127.0.0.1:5173`, register its OAuth callback, and run `npm start` and `npm run dev` in two terminals; Vite proxies API/auth to port 3000.
 
-As a superadmin, open **Create a campaign** on the dashboard and use **Create campaign** to save campaign details, scheduling, and any integrations together. New campaigns default to **Setup** (not published), or you can choose **Active** to publish immediately. Assign the GM by Discord ID even if they have not signed in. The first roster entry is always the current GM; retired players and prior GMs remain visible.
+As a superadmin, open **Create a campaign** on the dashboard and use **Create campaign** to save campaign details, scheduling, and any integrations together. New campaigns default to **Setup** (not published), or you can choose **Active** to publish immediately. Assign the GM by Discord ID even if they have not signed in. In the campaign's **Cast** tab, use **Add player** or edit an existing player and enter their **Discord user ID (optional)** to link their account for attendance. The first roster entry is always the current GM; retired players and prior GMs remain visible.
 
 **Configure** has collapsible settings sections and one **Save campaign** button. Select **Change recurrence** only when you want to revise the schedule; ordinary saves leave recurrence rules alone. The separate **Activate campaign**, **Pause campaign**, **Resume campaign**, and **Archive campaign…** actions require confirmation and do not save unsaved settings. Activation and resumption publish the schedule; pausing unpublishes it and stops new processing. Archiving is permanent. You can schedule without any integrations. Full processing requires the exact, unique Obsidian folder name under `RPG/Campaigns`, such as `5 Friday - Blood Lords` (not the full path).
 
-Within a campaign, nonretired cast members (including the GM) must have distinct Discord usernames and distinct character names, ignoring case and surrounding whitespace. `GM` is reserved for the current GM. Retirement releases both names. GM access still uses the Discord account ID; if a Discord sign-in username collides with another current cast member, sign-in succeeds and that campaign keeps the previous roster username.
+Within a campaign, nonretired cast members (including the GM) must have distinct Discord usernames and distinct character names, ignoring case and surrounding whitespace. `GM` is reserved for the current GM. Retirement releases both names. GM and player access use linked Discord account IDs, never names. If a Discord sign-in username collides with another current cast member, sign-in succeeds and that campaign keeps the previous roster username.
 
 Nonblank **Foundry world ID** and **Recording channel ID** are each unique across Active campaigns, even when posting or processing is off. Setup, Paused, and Ended campaigns may share them; activation requires resolving any conflicts. World IDs are compared without regard to case or surrounding whitespace. Use the internal Foundry world ID; it is required when posting is on and can be kept, edited, or cleared when posting is off. Recording IDs are optional and pasted whitespace is trimmed.
 
-To sign in with GM-only permissions, a configured superadmin can open `<APP_ORIGIN>/auth/login?mode=gm` directly and sign in with their own Discord account. This session shows only campaigns assigned to that account (an empty dashboard if none); edits are real. Use separate browser profiles to keep admin and GM-only sessions open at the same time. To return to admin access in the same profile, log out normally and sign in again through the usual Discord sign-in.
+### Signing in and access
 
-The campaign **Audit** tab and API are available only to superadmins signed in without GM-only mode.
+Normal Discord sign-in (`<APP_ORIGIN>/auth/login`) uses the account's real assignments: configured superadmins administer the installation, assigned GMs manage their campaigns, and active players linked by Discord ID can access their own campaigns' future attendance. Unrelated accounts cannot sign in. A username match alone does not grant access. The assigned GM and unrestricted scheduler superadmins can see the full attendance list, including private reasons. Players cannot see other players' private reasons.
+
+A configured superadmin can also open either of these URLs directly:
+
+- `<APP_ORIGIN>/auth/login?mode=gm` — GM-only session, limited to campaigns assigned to that account.
+- `<APP_ORIGIN>/auth/login?mode=player` — player-only session, limited to that account's active player assignments (empty if none).
+
+Neither mode impersonates another user or simulates changes: sign in with your own Discord account and edits are real. Use separate browser profiles for simultaneous sessions. Log out and use normal sign-in to return to admin access. The campaign **Audit** tab, **Calendar**, processing administration and API-key administration are restricted to unrestricted superadmin sessions.
+
+### Attendance and Discord
+
+Players can mark themselves out, back in, or explicitly edit an absence reason for an eligible future session. Reasons are shared with the group by default; choose **Only share with GM and scheduler admins** to restrict a reason to yourself, the assigned GM and scheduler superadmins. From an active campaign, the assigned GM or unrestricted superadmin can open **Manage attendance**, override player attendance (reasons are always private), or review skip/restore options. The limited login modes retain only their assigned access. An absence does not automatically skip or reschedule a game; attendance follows the dated slot through renumbering and skip/restore.
+
+Optional Discord scheduling sends both 24-hour and 1-hour reminders to the guild's global schedule channel and the campaign's scheduling channel. Assigned GMs can opt in to attendance DMs from their signed-in notification preferences; enabling sends a test DM. See the [Discord setup guide](docs/discord.md) for safe configuration, commands and opt-out instructions.
 
 The signed-in header shows `v0.1.0`, `v0.1.1`, `v0.1.2`, and so on. The first two numbers come from `package.json`; the last is the build number, starting at 0. Native Vite builds save the counter per checkout in ignored `.build-counter`; Docker builds save it per BuildKit builder cache. Dev uses the saved number (or 0 if none) without advancing it. Refreshes, restarts and cached Docker builds keep the same label. Deleting the native counter or pruning the builder cache resets its sequence. Run native builds one at a time; if interrupted, remove `.build-counter.lock` only after the build has stopped.
 
 ## Scheduling behavior
 
-- The dashboard lists each campaign’s regular schedule and the next session’s date and time in the viewer’s timezone, with a **Status** filter (Active, Setup, Paused, Archived). A campaign shows the latest started slot and four upcoming playable sessions. Skipped dates appear inline without using up playable places, including in **Browse further**. **Skipped slots** lists upcoming skips nearest first, then past skips newest first. The first login (including GM-only mode) uses the browser timezone. Later sign-ins preserve the saved choice. Changing it in the profile menu refreshes the cards immediately. Extra sessions and time overrides do not redefine the regular weekday. If timezone conversion shifts monthly dates over the next year, the card shows just **Monthly**. Individual session edits use the profile timezone. Recurrence settings are defined in the campaign timezone.
+- The dashboard lists each campaign’s regular schedule and the next session’s date and time in the viewer’s timezone, with a **Status** filter (Active, Setup, Paused, Archived). A campaign shows the latest started slot and four upcoming playable sessions. Skipped dates appear inline without using up playable places, including in **Browse further**. **Skipped slots** lists upcoming skips nearest first, then past skips newest first. The first login (including limited modes) uses the browser timezone. Later sign-ins preserve the saved choice. Changing it in the profile menu refreshes the cards immediately. Extra sessions and time overrides do not redefine the regular weekday. If timezone conversion shifts monthly dates over the next year, the card shows just **Monthly**. Individual session edits use the profile timezone. Recurrence settings are defined in the campaign timezone.
 - The first date anchors each rule; for monthly rules it is always the first occurrence, and subsequent months use the chosen nth/last matching weekday. Missing fifth weekdays are omitted. **DST** defaults to checked if the campaign timezone has a clock change in the 12 months starting on the first session date; otherwise it is disabled and unchecked. Checked keeps the same local time in the campaign timezone; unchecked keeps the first session's UTC clock time. Ambiguous wall times use the earlier instant; nonexistent times advance by the gap. Times in the API are UTC ISO `Z` and stored as `timestamptz`.
 - Recurrence extends through twelve calendar months on startup, hourly and on schedule access; reruns do not duplicate slots. Changes are effective-dated in the local calendar, preserve started history, and retain future overrides on unchanged slot dates. Setup can replace its initial rule before any slot starts. Initial anchors may be up to one year in the past; this is not a bulk history importer. Paused schedules remain visible internally but are not published and cannot start new processing; ended campaigns stop extending.
 - **Skip session** keeps the date available. Use **Restore session** on that date even after signing in again. The preview shows which numbered session would return, its current date and title, whether its teaser follows it, and how many other sessions move earlier. Cancel leaves the schedule untouched. If the proposed move changes, refresh the preview before confirming.
@@ -63,7 +76,7 @@ The signed-in header shows `v0.1.0`, `v0.1.1`, `v0.1.2`, and so on. The first tw
 
 ### Weekly calendar
 
-**Calendar** (`/admin/calendar`) is read-only and available only to superadmins, not in GM-only mode. Weeks run Monday–Sunday in your profile timezone. Use **Previous week** and **Next week** for adjacent weeks, **Month** and **Year** to jump within the available dates (under **Jump to** on phones), or **This week** to return. **Timeline** shows all seven days with time bars; **Agenda** lists only days with visible games and is the default on phones. Navigation runs from the earliest retained occurrence (or today if earlier) through twelve months ahead. That forward limit does not expire old sessions.
+**Calendar** (`/admin/calendar`) is read-only and available only to unrestricted superadmins (not in GM-only or player-only mode). Weeks run Monday–Sunday in your profile timezone. Use **Previous week** and **Next week** for adjacent weeks, **Month** and **Year** to jump within the available dates (under **Jump to** on phones), or **This week** to return. **Timeline** shows all seven days with time bars; **Agenda** lists only days with visible games and is the default on phones. Navigation runs from the earliest retained occurrence (or today if earlier) through twelve months ahead. That forward limit does not expire old sessions.
 
 By default, active campaigns and past sessions of archived campaigns are shown. Use **Skipped sessions**, **Paused campaigns**, and **Setup campaigns** under **Also show** (**Filters** on phones) to include those entries; **Clear filters** restores the default. Both views show campaign status, skipped indicators, and a hidden-entry count. Cancelled occurrences and unplayed future dates of archived campaigns are excluded. Select a session for its title, teaser, GM and timing. **View in campaign** highlights that occurrence with up to two earlier and two later dates, including skipped slots. Step through the schedule with **Earlier sessions** and **Later sessions**, or choose **Return to current schedule** for the usual overview. Use **Return to calendar** or browser Back to return to the selected week, filters and view. The calendar reads stored occurrences, including extra games and time changes; it never changes a schedule or contacts an external calendar.
 
@@ -108,6 +121,6 @@ For a focused check use e.g. `node --test --test-name-pattern="concurrent skip" 
 
 ## V1 limits
 
-- No recording, transcription, summaries, calendar sync, Discord posting, Foundry calls, or file/notes delivery. OAuth and optional superadmin-triggered channel autocomplete are the only external network calls at runtime.
-- A worker crash after claiming can leave an attempt in `processing`; it needs a matching failure result before a superadmin can request another retry. No lease expiry or autonomous retry.
+- No recording, transcription, summaries, calendar sync, Foundry calls, or file/notes delivery. Discord scheduling posts and DMs are optional and separate from external content-processing integrations.
+- An external content-processing worker crash after claiming can leave an attempt in `processing`; it needs a matching failure result before a superadmin can request another retry. No lease expiry or autonomous retry for those attempts (Discord delivery has its own retry queue).
 - Rate limits are in process. Use one app instance for a shared limit, or put a shared limit at the trusted proxy. Local admin changes require a restart. Public schedule reads are scoped bearer reads, not anonymous.
