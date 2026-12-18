@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Badge, Check, Field, Form, PageNav, State, Task, useLoad, utc, wall, when } from './common.jsx';
+import { Badge, Check, Field, Form, PageNav, State, useLoad, utc, wall, when } from './common.jsx';
 import { CampaignForm, CastList } from './forms.jsx';
+import './campaign.css';
 
 function RestoreDialog({ zone, load, restore, close }) {
   const dialog = useRef(null);
@@ -57,121 +58,135 @@ function RestoreDialog({ zone, load, restore, close }) {
   );
 }
 
-function Session({ row, zone, save, loadRestore, editable, selected }) {
-  const [restoring, setRestoring] = useState(false);
-  const local = wall(row.startsAt, zone);
+function SkipDialog({ row, zone, save, close }) {
+  const dialog = useRef(null);
+  const heading = useId();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => { dialog.current.showModal(); }, []);
   return (
-    <article
-      className={`card session ${row.skipped ? 'skipped' : ''}${selected ? ' session-selected' : ''}`}
-      ref={selected}
-      tabIndex={selected ? -1 : undefined}
-      aria-describedby={selected ? 'calendar-selection' : undefined}
-    >
-      {selected && <p className="eyebrow" id="calendar-selection">Selected from calendar</p>}
-      <div className="session-top">
-        <p className="eyebrow">
-          {row.skipped ? 'Skipped' : `Session ${row.number}`}
-          {!row.skipped && row.extra && ' · Extra'}
-        </p>
-        <time dateTime={row.startsAt}>
-          {when(row.startsAt, zone, 'full')}{!row.skipped && ` · ${row.duration} min`}
-        </time>
-        {row.skipped && row.canSkip && (
-          <button className="subtle" onClick={() => setRestoring(true)}>Restore session</button>
-        )}
+    <dialog ref={dialog} className="restore-dialog panel" aria-labelledby={heading} onClose={close}
+      onCancel={(event) => { if (busy) event.preventDefault(); }}>
+      <h2 id={heading}>Skip session?</h2>
+      <p>Skip Session {row.number}{row.content?.title && `: ${row.content.title}`} on {when(row.startsAt, zone, 'full')} ({zone}).</p>
+      <p>The date stays on the schedule without a number. {row.sessionZero ? 'Session 0 text is retained for restoration; later session numbers stay unchanged.' : 'Titles and teasers follow their session numbers to later dates; later session numbers shift.'} Times and durations stay with their dates.</p>
+      {error && <p role="alert" className="error">{error}</p>}
+      <div className="actions">
+        <button autoFocus disabled={busy} onClick={() => dialog.current.close()}>Cancel</button>
+        <button className="primary" disabled={busy} onClick={async () => {
+          setBusy(true);
+          setError('');
+          try {
+            await save(`/slots/${row.id}/skip`, 'PUT', { skipped: true });
+            dialog.current?.close();
+          } catch (err) { setError(err.message); }
+          finally { setBusy(false); }
+        }}>Skip session</button>
       </div>
-      {!row.skipped && <h3>{row.content?.title || 'Untitled session'}</h3>}
+    </dialog>
+  );
+}
+
+function SessionEditor({ row, zone, save, drafts, updateDraft, timing = false }) {
+  const key = timing ? `slot:${row.id}` : `text:${row.number}`;
+  const local = wall(row.startsAt, zone);
+  const base = timing ? { time: local.slice(11), duration: String(row.duration) }
+    : { title: row.content?.title ?? '', teaser: row.content?.teaser ?? '' };
+  const draft = drafts[key];
+  const values = { ...base, ...draft?.values };
+  const [reset, setReset] = useState(0);
+  const stale = draft && (timing && (draft.zone !== zone || draft.date !== local.slice(0, 10)) ||
+    Object.keys(draft.values).some((field) => draft.base[field] !== base[field]));
+  function discard() {
+    updateDraft(key, null);
+    setReset((n) => n + 1);
+  }
+  return (
+    <details className="session-editor" onChange={(event) => {
+      const { name, value } = event.target;
+      if (!Object.hasOwn(base, name)) return;
+      const original = draft?.base ?? base;
+      const next = { ...draft?.values, [name]: value };
+      if (value === original[name]) delete next[name];
+      updateDraft(key, Object.keys(next).length ? {
+        base: original, values: next, zone: draft?.zone ?? zone,
+        date: draft?.date ?? local.slice(0, 10), slot: row.id,
+        label: timing ? `Timing · ${local.slice(0, 10)}` : `Session ${row.number} text`,
+      } : null);
+    }}>
+      <summary><span>{timing ? 'Edit time or duration' : 'Edit title or teaser'}</span>{draft && <small className="draft-label"> · Resume draft</small>}</summary>
+      {draft && <div className="actions">
+        <small>{stale ? 'The saved values changed since this draft began. Copy your edits before discarding and starting again.' : 'Draft kept in this browser tab, including on refresh.'}</small>
+        <button type="button" onClick={discard}>Discard draft</button>
+      </div>}
+      <Form key={reset} onSave={(f) => {
+        if (stale) throw new Error('Discard the stale draft before editing the current session.');
+        const data = {};
+        if (timing) {
+          if (f.get('time') !== base.time) data.startsAt = utc(`${local.slice(0, 10)}T${f.get('time')}`, zone);
+          if (f.get('duration') !== base.duration) data.duration = Number(f.get('duration'));
+        } else {
+          for (const field of ['title', 'teaser']) if (f.get(field) !== base[field]) data[field] = f.get(field);
+        }
+        if (!Object.keys(data).length) return false;
+        return save(timing ? `/slots/${row.id}` : `/content/${row.number}`, 'PATCH', data, key);
+      }}>
+        {timing ? <>
+          <small>Timezone: {zone}</small>
+          <div className="fields">
+            <Field label="Time" name="time" type="time" required defaultValue={values.time} />
+            <Field label="Duration (minutes)" name="duration" type="number" min="1" max="1440" required defaultValue={values.duration} />
+          </div>
+        </> : <>
+          <Field label={`Title${row.content?.titleManual ? ' (manual)' : ''}`} name="title" maxLength={160} defaultValue={values.title} />
+          <Field label={`Teaser${row.content?.teaserManual ? ' (manual)' : ''}`}>
+            <textarea name="teaser" maxLength={4000} defaultValue={values.teaser} />
+          </Field>
+          <small>Titles and teasers follow session numbers. Editing a field stops automatic updates to it.</small>
+        </>}
+      </Form>
+    </details>
+  );
+}
+
+function Session({ row, zone, save, loadRestore, editable, selected, featured, drafts, updateDraft }) {
+  const [dialog, setDialog] = useState('');
+  const format = (options) => new Intl.DateTimeFormat(undefined, { ...options, timeZone: zone }).format(new Date(row.startsAt));
+  return (
+    <article id={`session-${row.id}`} className={`card session ${row.skipped ? 'skipped' : ''}${selected ? ' session-selected' : ''}${featured ? ' session-featured' : ''}`}
+      ref={selected} tabIndex={-1} aria-describedby={selected ? 'calendar-selection' : undefined}>
+      {selected && <p className="eyebrow" id="calendar-selection">Selected from calendar</p>}
+      <div className="session-ledger">
+        {featured && <div className="session-stamp" aria-hidden="true">
+          <span>{format({ weekday: 'short' })}</span><strong>{format({ day: 'numeric' })}</strong><small>{format({ month: 'short', year: 'numeric' })}</small>
+        </div>}
+        <div className="session-description">
+          <p className="eyebrow">{row.skipped ? 'Skipped' : `Session ${row.number}`}{!row.skipped && row.extra && ' · Extra'}</p>
+          {!row.skipped && <h3>{row.content?.title || 'Untitled session'}</h3>}
+          {row.skipped && <small>No session number assigned</small>}
+          <time dateTime={row.startsAt}>{when(row.startsAt, zone, 'full')}{!row.skipped && ` · ${row.duration} min`}</time>
+        </div>
+        {row.canSkip && <button className="subtle" onClick={() => setDialog(row.skipped ? 'restore' : 'skip')}>{row.skipped ? 'Restore session' : 'Skip session'}</button>}
+      </div>
       {!row.skipped && row.content?.teaser && <p className="prose">{row.content.teaser}</p>}
-      {editable && !row.skipped && (
-        <details>
-          <summary>Edit title or teaser</summary>
-          <Form
-            onSave={(f) => {
-              const data = Object.fromEntries(
-                ['title', 'teaser']
-                  .filter((key) => f.get(key) !== (row.content?.[key] ?? ''))
-                  .map((key) => [key, f.get(key)]),
-              );
-              if (Object.keys(data).length) return save(`/content/${row.number}`, 'PATCH', data);
-            }}
-          >
-            <Field
-              label={`Title${row.content?.titleManual ? ' (manual)' : ''}`}
-              name="title"
-              maxLength={160}
-              defaultValue={row.content?.title}
-            />
-            <Field label={`Teaser${row.content?.teaserManual ? ' (manual)' : ''}`}>
-              <textarea name="teaser" maxLength={4000} defaultValue={row.content?.teaser} />
-            </Field>
-          </Form>
-        </details>
-      )}
-      {row.canEditSlot && !row.skipped && (
-        <details>
-          <summary>Edit time or duration</summary>
-          <Form
-            onSave={(f) => {
-              const data = {};
-              if (f.get('time') !== local.slice(11))
-                data.startsAt = utc(`${local.slice(0, 10)}T${f.get('time')}`, zone);
-              if (Number(f.get('duration')) !== row.duration) data.duration = Number(f.get('duration'));
-              if (Object.keys(data).length) return save(`/slots/${row.id}`, 'PATCH', data);
-            }}
-          >
-            <small>Timezone: {zone}</small>
-            <div className="fields">
-              <Field
-                label="Time"
-                name="time"
-                type="time"
-                required
-                defaultValue={local.slice(11)}
-              />
-              <Field
-                label="Duration (minutes)"
-                name="duration"
-                type="number"
-                min="1"
-                max="1440"
-                required
-                defaultValue={row.duration}
-              />
-            </div>
-          </Form>
-        </details>
-      )}
-      {row.canSkip && !row.skipped && (
-        <Task>
-          {(run, busy) => (
-            <button
-              className="subtle"
-              disabled={busy}
-              onClick={() => {
-                if (confirm('Skip this session and shift future session numbers?'))
-                  run(() => save(`/slots/${row.id}/skip`, 'PUT', { skipped: true }));
-              }}
-            >
-              Skip session
-            </button>
-          )}
-        </Task>
-      )}
-      {restoring && (
-        <RestoreDialog zone={zone} close={() => setRestoring(false)}
-          load={() => loadRestore(row.id)}
-          restore={(revision) => save(`/slots/${row.id}/skip`, 'PUT', { skipped: false, revision })} />
-      )}
+      {editable && !row.skipped && <SessionEditor {...{ row, zone, save, drafts, updateDraft }} />}
+      {row.canEditSlot && !row.skipped && <SessionEditor {...{ row, zone, save, drafts, updateDraft }} timing />}
+      {dialog === 'skip' && <SkipDialog {...{ row, zone, save }} close={() => setDialog('')} />}
+      {dialog === 'restore' && <RestoreDialog zone={zone} close={() => setDialog('')}
+        load={() => loadRestore(row.id)} restore={(revision) => save(`/slots/${row.id}/skip`, 'PUT', { skipped: false, revision })} />}
     </article>
   );
 }
 function Browse({ type, path, api, version, session, shown }) {
   const [offset, setOffset] = useState(type === 'upcoming' ? 4 : 0);
+  const [attempt, setAttempt] = useState(0);
   const size = 12;
   const state = useLoad(
-    () => api(`${path}/slots?type=${type}&offset=${offset}&limit=${size}${type === 'upcoming' ? '&inline=true' : ''}`),
-    [path, type, version, offset],
+    async () => ({ ...await api(`${path}/slots?type=${type}&offset=${offset}&limit=${size}${type === 'upcoming' ? '&inline=true' : ''}`), version, offset }),
+    [path, type, version, offset, attempt],
   );
+  if (state.error) return <div><State state={state} /><button onClick={() => setAttempt((n) => n + 1)}>Retry list</button></div>;
+  if (state.value && (state.value.version !== version || state.value.offset !== offset)) return <p role="status">Consulting the ledger…</p>;
   return (
     <State state={state}>
       {({ rows, more }) => {
@@ -226,6 +241,7 @@ function AuditList({ api, path, version, zone }) {
     <State state={state}>
       {({ rows, more }) => (
         <>
+          {!rows.length && <p className="quiet">No audit events on this page.</p>}
           <ol className="timeline">
             {rows.map((row) => (
               <li key={row.id}>
@@ -280,7 +296,11 @@ function FocusedSchedule({ focus, target, zone, scheduleUrl, session, version })
         <button disabled={focus.later == null} onClick={() => location.replace(scheduleUrl(focus.later))}>Later sessions</button>
         <button onClick={() => location.replace(scheduleUrl())}>Return to current schedule</button>
       </div>
-      {focus.rows.map((row) => session(row, row.id === target.id ? selected : undefined))}
+      {session(target, selected)}
+      {focus.rows.length > 1 && <>
+        <h2>Nearby sessions</h2>
+        {focus.rows.filter((row) => row.id !== target.id).map((row) => session(row))}
+      </>}
     </section>
   );
 }
@@ -289,9 +309,46 @@ export function Campaign({ id, me, api, origin }) {
   const path = `/campaigns/${id}`;
   const [c, setCampaign] = useState(null);
   const [version, setVersion] = useState(0);
-  const [tab, setTab] = useState('Schedule');
+  const query = new URLSearchParams(location.search);
+  const [tab, setTab] = useState(me.admin && query.get('tab') === 'configure' ? 'Configure' : 'Schedule');
   const [browse, setBrowse] = useState('');
-  const around = new URLSearchParams(location.search).get('around');
+  const around = query.get('around');
+  const draftKey = `scheduler:drafts:${me.id}:${id}`;
+  const [drafts, setDrafts] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(draftKey) || '{}'); }
+    catch { return {}; }
+  });
+  const [storageError, setStorageError] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [readError, setReadError] = useState('');
+  const locked = useRef(false);
+  const feedback = useRef(null);
+  const restoreFocus = useRef(null);
+  const trigger = useRef(null);
+  function updateDraft(key, value) {
+    const next = { ...drafts };
+    if (value) next[key] = value;
+    else delete next[key];
+    setDrafts(next);
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify(next));
+      setStorageError(false);
+    } catch { setStorageError(true); }
+  }
+  useEffect(() => {
+    function guard(event) { event.preventDefault(); event.returnValue = ''; }
+    if (storageError || saving) window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, [storageError, saving]);
+  useEffect(() => {
+    if (!saving && trigger.current) {
+      const row = restoreFocus.current && document.getElementById(restoreFocus.current);
+      if (notice) (readError ? feedback.current : row || feedback.current)?.focus({ preventScroll: Boolean(row && !readError) });
+      else if (trigger.current.isConnected) trigger.current.focus({ preventScroll: true });
+      if (!readError) trigger.current = null;
+    }
+  }, [saving, notice, readError, version]);
   // Keep Back one step from the original calendar week while browsing adjacent dates.
   const scheduleUrl = (slot) => {
     const query = new URLSearchParams(slot ? { around: slot, ...origin } : origin);
@@ -300,10 +357,38 @@ export function Campaign({ id, me, api, origin }) {
   const detailPath = around === null ? path : `${path}?${new URLSearchParams({ around })}`;
   const state = useLoad(() => api(detailPath), [detailPath]);
   const zone = me.timezone;
-  const save = async (suffix, method, data) => {
-    await api(`${path}${suffix}`, method, data);
-    setCampaign(await api(detailPath));
-    setVersion((v) => v + 1);
+  async function refresh() {
+    try {
+      setCampaign(await api(detailPath));
+      setVersion((v) => v + 1);
+      setReadError('');
+    } catch (error) {
+      setReadError(error.message);
+    }
+  }
+  const save = async (suffix, method, data, savedDraft) => {
+    if (locked.current || readError) throw new Error('Refresh the schedule before making another change.');
+    // Slot timing belongs to its date; numbered text belongs to its number. Block
+    // renumbering operations until all drafts (including off-page ones) are resolved.
+    if (Object.keys(drafts).some((key) => key !== savedDraft) && (suffix.endsWith('/skip') || suffix === '/slots' || data.startsAt ||
+      (suffix === '' && (data.rule || data.startNumber !== undefined || data.status === 'ended')))) {
+      throw new Error('Save or discard all session drafts before changing session numbers or archiving.');
+    }
+    locked.current = true;
+    trigger.current = document.activeElement;
+    restoreFocus.current = trigger.current?.closest('article.session')?.id;
+    setSaving(true);
+    setNotice('');
+    try {
+      await api(`${path}${suffix}`, method, data);
+      if (savedDraft) updateDraft(savedDraft, null);
+      setNotice('Changes saved.');
+      await refresh();
+      return true;
+    } finally {
+      locked.current = false;
+      setSaving(false);
+    }
   };
   return (
     <State state={state}>
@@ -313,36 +398,57 @@ export function Campaign({ id, me, api, origin }) {
         const gm = campaign.cast.find((row) => row.isGm && !row.retired);
         const focus = around === null ? null : campaign.focus;
         const target = focus?.rows?.find((row) => row.id === around);
-        const upcoming = campaign.upcoming ?? campaign.next;
-        const session = (row, selected) => (
+        const upcoming = editable ? (campaign.upcoming ?? campaign.next) : [];
+        const next = upcoming.find((row) => !row.skipped);
+        const session = (row, selected, featured = false) => (
           <Session key={`${row.id}-${version}`} row={row} zone={zone} save={save} editable={editable} selected={selected}
+            featured={featured || Boolean(selected)} drafts={drafts} updateDraft={updateDraft}
             loadRestore={(slot) => api(`${path}/slots/${slot}/restore-preview`)} />
         );
         return (
-          <>
-            <a className="back" href="/">
-              ← All campaigns
-            </a>
-            <header className="hero">
-              <p className="eyebrow">
-                {campaign.shortName} / {campaign.system}
-              </p>
-              <h1>{campaign.name}</h1>
-              <div className="actions">
-                <Badge status={campaign.status} />
-                <span className="quiet">GM · {gm?.discordName}</span>
-              </div>
+          <div className="campaign-ledger">
+            <header className="campaign-heading">
+              <a className="back" href={me.admin && (around !== null || Object.keys(origin).length) ? `/admin/calendar?${new URLSearchParams(origin)}` : '/'}>
+                ← {me.admin && (around !== null || Object.keys(origin).length) ? 'Return to calendar' : 'All campaigns'}
+              </a>
+              <p className="eyebrow">{campaign.shortName}</p>
+              <div className="section-head"><h1>{campaign.name}</h1><Badge status={campaign.status === 'ended' ? 'Archived' : campaign.status} /></div>
+              <p className="quiet">{campaign.system} · GM {gm?.discordName ?? 'Not assigned'} · {zone}</p>
               {campaign.description && <p className="prose">{campaign.description}</p>}
             </header>
             <nav className="tabbar" aria-label="Campaign sections">
               {['Schedule', 'Cast', ...(me.admin ? ['Audit', 'Configure'] : [])].map((v) => (
-                <button key={v} aria-pressed={tab === v} onClick={() => setTab(v)}>
+                <button key={v} disabled={saving} aria-pressed={tab === v} onClick={() => setTab(v)}>
                   {v}
                 </button>
               ))}
             </nav>
+            {notice && <div className="campaign-feedback" tabIndex={-1} ref={feedback}>
+              <p className="success" role="status">{notice}</p>
+              {readError && <>
+                <p className="error" role="alert">The change was saved, but the latest campaign could not be loaded: {readError}. Editing is unavailable until refreshed.</p>
+                <button disabled={saving} onClick={async () => { setSaving(true); await refresh(); setSaving(false); }}>Retry refresh</button>
+              </>}
+            </div>}
+            {storageError && <p role="alert" className="error">Draft storage unavailable. Keep this page open until you save your edits.</p>}
+            {Object.keys(drafts).length > 0 && <details className="panel campaign-drafts">
+              <summary>Session drafts ({Object.keys(drafts).length})</summary>
+              <p>Resume on the session's date or number. Save or discard drafts before renumbering or archiving.</p>
+              {Object.entries(drafts).map(([key, draft]) => <div key={key} className="draft-item">
+                <strong>{draft.label}</strong>
+                {Object.entries(draft.values).map(([field, value]) => <p className="prose" key={field}>{field}: {value}</p>)}
+                {draft.slot && <a className="button" href={scheduleUrl(draft.slot)}>Find session</a>}
+                <button disabled={saving || !!readError} onClick={() => { updateDraft(key, null); setVersion((v) => v + 1); }}>Discard {draft.label} draft</button>
+              </div>)}
+            </details>}
+            <div inert={saving || !!readError}>
             {tab === 'Schedule' && (
               <div className="stack">
+                {campaign.status !== 'active' && <p className="quiet">{{
+                  setup: 'Not published. Check the schedule and integrations before activating.',
+                  paused: 'Unpublished. The internal schedule remains available; new processing is paused.',
+                  ended: 'Archived permanently. Past sessions are retained; the schedule stops extending.',
+                }[campaign.status]}</p>}
                 {target ? (
                   <FocusedSchedule focus={focus} target={target} zone={zone} scheduleUrl={scheduleUrl} session={session} version={version} />
                 ) : (
@@ -350,33 +456,35 @@ export function Campaign({ id, me, api, origin }) {
                     {around !== null && (
                       <p role="status" className="panel">The selected session is no longer available. Showing the current schedule.</p>
                     )}
+                    {editable && <>
+                      <section>
+                        <div className="section-head"><h2>Next session</h2><small>{zone}</small></div>
+                        {next ? session(next, undefined, true) : <p className="quiet">No upcoming playable session.</p>}
+                      </section>
+                      <section>
+                        <div className="section-head">
+                          <h2>Upcoming sessions</h2>
+                          <small>{zone}</small>
+                        </div>
+                        <div className="stack">
+                          {upcoming.some((row) => row.id !== next?.id) ? (
+                            upcoming.filter((row) => row.id !== next?.id).map((row) => session(row))
+                          ) : (
+                            <p className="quiet">{next ? 'No other upcoming sessions.' : 'No upcoming sessions.'}</p>
+                          )}
+                        </div>
+                      </section>
+                    </>}
                     <section>
                       <h2>Latest started</h2>
-                      {campaign.latest ? (
-                        session(campaign.latest)
-                      ) : (
-                        <p className="quiet">No session has started.</p>
-                      )}
-                    </section>
-                    <section>
-                      <div className="section-head">
-                        <h2>Upcoming sessions</h2>
-                        <small>{zone}</small>
-                      </div>
-                      <div className="stack">
-                        {upcoming.length ? (
-                          upcoming.map((row) => session(row))
-                        ) : (
-                          <p className="quiet">No upcoming sessions.</p>
-                        )}
-                      </div>
+                      {campaign.latest ? session(campaign.latest) : <p className="quiet">No session has started.</p>}
                     </section>
                     <div className="actions">
                       {[
                         ['upcoming', 'Browse further'],
                         ['started', 'Past sessions'],
                         ['skipped', 'Skipped slots'],
-                      ].map(([key, label]) => (
+                      ].filter(([key]) => editable || key !== 'upcoming').map(([key, label]) => (
                         <button
                           key={key}
                           aria-pressed={browse === key}
@@ -386,7 +494,7 @@ export function Campaign({ id, me, api, origin }) {
                         </button>
                       ))}
                     </div>
-                    {browse && (
+                    {browse && (editable || browse !== 'upcoming') && (
                       <Browse
                         key={browse}
                         type={browse}
@@ -441,6 +549,7 @@ export function Campaign({ id, me, api, origin }) {
             {tab === 'Cast' && (
               <section>
                 <h2>Cast & companions</h2>
+                {!campaign.cast.length && <p className="quiet">No cast members yet.</p>}
                 <CastList key={version} rows={campaign.cast} editable={editable} save={save} />
               </section>
             )}
@@ -462,7 +571,8 @@ export function Campaign({ id, me, api, origin }) {
                 />
               </section>
             )}
-          </>
+            </div>
+          </div>
         );
       }}
     </State>

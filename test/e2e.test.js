@@ -55,6 +55,8 @@ test('GM dashboard, campaign and direct links enforce assignment and hide admin 
   await visible(campaignLink);
   assert.equal(await heading(page, privateName).count(), 0);
   assert.equal(await text(page, 'Create a campaign').count(), 0);
+  assert.equal(await page.getByRole('link', { name: `Configure ${meta.name}`, exact: true }).count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Campaigns', exact: true }).getAttribute('aria-current'), 'page');
   await campaignLink.click();
   await visible(heading(page, meta.name));
   assert.equal(await button(page, 'Configure').count(), 0);
@@ -97,7 +99,8 @@ test('GM pages through past and upcoming sessions and sees empty skip history', 
   const browsed = page.locator('article.session').filter({ has: text(page, 'Session 18') });
   const startsAt = await browsed.locator('time').getAttribute('datetime');
   const dateCard = page.locator('article.session').filter({ has: page.locator(`time[datetime="${startsAt}"]`) });
-  await confirmClick(page, button(browsed, 'Skip session'));
+  await button(browsed, 'Skip session').click();
+  await button(page.getByRole('dialog', { name: 'Skip session?' }), 'Skip session').click();
   await visible(text(dateCard, 'Skipped'));
   assert.equal(await dateCard.count(), 1);
 });
@@ -123,7 +126,8 @@ test('GM edits title and teaser, skips and restores numbered content across relo
   await visible(heading(target, title));
   await visible(target.locator('p.prose').filter({ hasText: teaser }));
   await visible(text(target, `Session ${slot.number}`));
-  await confirmClick(page, button(target, 'Skip session'));
+  await button(target, 'Skip session').click();
+  await button(page.getByRole('dialog', { name: 'Skip session?' }), 'Skip session').click();
   await visible(text(target, 'Skipped'));
   assert.equal(await target.getByRole('heading').count(), 0);
   await visible(heading(moved, title));
@@ -446,15 +450,15 @@ test('Calendar opens the chosen occurrence, saves there, and returns to the same
     await button(page, 'Next week').click();
     await visible(page.locator(`#calendar-${rows[i].date}`));
   }
-  const viewed = await page.locator('.calendar-heading h2').innerText();
+  const viewed = await page.locator('.calendar-datebar h2').innerText();
   await slot.click();
   await page.getByRole('dialog').getByRole('link', { name: 'View in campaign' }).click();
   await visible(heading(page, meta.name));
   assert.equal(new URL(page.url()).searchParams.get('around'), target.id);
   const cards = page.locator('article.session');
   assert.deepEqual(await cards.locator('time').evaluateAll(nodes => nodes.map(n => n.dateTime)),
-    rows.slice(3, 8).map(s => s.startsAt));
-  const selected = cards.nth(2);
+    [target, ...rows.slice(3, 8).filter(s => s.id !== target.id)].map(s => s.startsAt));
+  const selected = cards.first();
   await visible(text(selected, 'Selected from calendar'));
   await text(selected, 'Edit title or teaser').click();
   await field(selected, 'Title').fill('The copper gate');

@@ -109,7 +109,7 @@ function RuleFields({ rule, creating }) {
           onChange={(e) => setHonorsDst(e.target.checked)}
         />
         <p id="dst-help" className="quiet">
-          Checked keeps the same local time in the campaign timezone; unchecked keeps the same UTC time.
+          Checked: keep the same local start time when clocks change. Unchecked: keep the same UTC start time, so local time may shift.
           {canAdjustDst === false && ' This timezone has no clock changes in the 12 months from the first session date.'}
           {canAdjustDst === null && ' Enter a valid campaign timezone and first session date to check for clock changes.'}
         </p>
@@ -143,11 +143,23 @@ export function CampaignForm({ campaign, save, api, bot }) {
   const s = campaign?.settings ?? {};
   const creating = !campaign;
   const archived = campaign?.status === 'ended';
-  const statuses = Object.keys(statusLabels).filter((v) => {
-    if (creating) return v === 'setup' || v === 'active';
-    if (archived) return v === 'ended';
-    return v !== 'setup' || campaign.status === 'setup';
-  });
+  const [saving, setSaving] = useState(false);
+  async function persist(data) {
+    setSaving(true);
+    try {
+      return await save(data);
+    } finally {
+      setSaving(false);
+    }
+  }
+  const changeStatus = (next) => {
+    if (!gm) throw new Error('Assign and save a current GM in Campaign information before changing status.');
+    return persist({
+      ...Object.fromEntries(metadata.map(([key]) => [key, key === 'gmName' ? gm.discordName : campaign[key]])),
+      description: campaign.description,
+      status: next,
+    });
+  };
   const initial = campaign?.status === 'setup' && !campaign.latest;
   const canChangeNumber = creating || campaign.canChangeStartNumber;
   const rule = campaign?.rules?.[0];
@@ -161,25 +173,42 @@ export function CampaignForm({ campaign, save, api, bot }) {
   const full = mode === 'full';
 
   return (
-    <Form
+    <fieldset className="configure-fields" disabled={saving}>
+      {!creating && <section className="panel campaign-status-panel">
+        <div className="section-head"><h3>Campaign status</h3><Badge status={archived ? 'Archived' : campaign.status} /></div>
+        <p>{{ setup: 'Not published. Check the schedule and integrations before activating.', active: 'Published. Readers can see the schedule.', paused: 'Unpublished. Still on the internal schedule, with no new processing.', ended: 'Closed permanently. Past sessions are retained.' }[campaign.status]}</p>
+        {!archived && <Task key={campaign.status} success="Campaign status updated.">
+          {(run, busy) => <div className="actions">
+            {campaign.status !== 'active' && <button type="button" className="primary" disabled={busy} onClick={() => {
+              const verb = campaign.status === 'paused' ? 'Resume' : 'Activate';
+              if (confirm(`${verb} ${campaign.name}? This publishes the schedule. Unsaved settings will not be included.`)) run(() => changeStatus('active'));
+            }}>{campaign.status === 'paused' ? 'Resume campaign' : 'Activate campaign'}</button>}
+            {campaign.status !== 'paused' && <button type="button" disabled={busy} onClick={() => {
+              if (confirm(`Pause ${campaign.name}? This unpublishes the schedule and stops new processing. Unsaved settings will not be included.`)) run(() => changeStatus('paused'));
+            }}>Pause campaign</button>}
+          </div>}
+        </Task>}
+        {saving && <p role="status">Saving changes…</p>}
+      </section>}
+      <Form
       className="campaign-form"
       label={creating ? 'Create campaign' : 'Save campaign'}
       onSave={async (form, fields) => {
-        if (status === 'ended' && !archived && !confirm('Archive this campaign permanently?')) return;
         // Disabled settings still belong to the campaign and retain their draft values.
         const settings = Object.fromEntries([
           ...settingFields.map((key) => [key, fields.namedItem(key).value]),
           ...flags.map((key) => [key, fields.namedItem(key).checked]),
         ]);
         const startNumber = Number(form.get('startNumber'));
-        await save({
+        const result = await persist({
           ...pick(form, [...metadata.map(([key]) => key), 'description']),
-          status,
+          status: creating ? status : campaign.status,
           ...(canChangeNumber && startNumber !== campaign?.startNumber ? { startNumber } : {}),
-          ...(creating || revise ? { rule: ruleData(form, creating) } : {}),
+          ...(creating || (revise && !archived) ? { rule: ruleData(form, creating) } : {}),
           ...(creating || Object.entries(settings).some(([key, value]) => value !== s[key]) ? { settings } : {}),
         });
-        setRevise(false);
+        if (result !== false) setRevise(false);
+        return result;
       }}
     >
       <small className="quiet"><RequiredMarker /> Required</small>
@@ -196,11 +225,11 @@ export function CampaignForm({ campaign, save, api, bot }) {
               defaultValue={key === 'gmName' ? gm?.discordName : campaign?.[key]}
             />
           ))}
-          <Field label="Campaign status">
+          {creating && <Field label="Campaign status">
             <select name="status" value={status} onChange={(e) => setStatus(e.target.value)}>
-              {statuses.map((v) => <option key={v} value={v}>{statusLabels[v]}</option>)}
+              {['setup', 'active'].map((v) => <option key={v} value={v}>{statusLabels[v]}</option>)}
             </select>
-          </Field>
+          </Field>}
         </div>
         <Field
           label="Title prefix"
@@ -353,7 +382,17 @@ export function CampaignForm({ campaign, save, api, bot }) {
           <textarea name="fixedTeaser" maxLength={4000} disabled={!nextTeaser} defaultValue={s.fixedTeaser} />
         </Field>
       </Section>
-    </Form>
+      </Form>
+      {!creating && !archived && <section className="archive-zone panel">
+        <h3>Archive campaign</h3>
+        <p className="quiet">Keep past sessions. Stop extending the schedule. This cannot be undone.</p>
+        <Task success="Campaign archived.">
+          {(run, busy) => <button type="button" className="danger" disabled={busy} onClick={() => {
+            if (confirm(`Archive ${campaign.name} permanently? This cannot be undone. Unsaved settings will not be included.`)) run(() => changeStatus('ended'));
+          }}>Archive campaign…</button>}
+        </Task>
+      </section>}
+    </fieldset>
   );
 }
 const types = ['Familiar', 'Animal Companion', 'Eidolon', 'Other'];

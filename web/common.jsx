@@ -66,7 +66,7 @@ export function State({ state, children }) {
     );
   return children(state.value);
 }
-export function Task({ children }) {
+export function Task({ children, success = 'Saved.' }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
@@ -75,8 +75,7 @@ export function Task({ children }) {
     setError('');
     setDone(false);
     try {
-      await fn();
-      setDone(true);
+      setDone((await fn()) !== false);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -91,17 +90,17 @@ export function Task({ children }) {
           {error}
         </p>
       )}
-      {done && (
+      {done && success && (
         <p role="status" className="success">
-          Saved.
+          {success}
         </p>
       )}
     </>
   );
 }
-export function Form({ onSave, children, label = 'Save', className }) {
+export function Form({ onSave, children, label = 'Save', className, success }) {
   return (
-    <Task>
+    <Task success={success}>
       {(run, busy) => (
         <form
           className={className}

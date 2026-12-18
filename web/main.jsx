@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client';
 import {
   Badge,
   browserZone,
-  Check,
   Field,
   Form,
   PageNav,
@@ -19,55 +18,26 @@ import { Campaign } from './campaign.jsx';
 import { Calendar, calendarContext } from './calendar.jsx';
 import './style.css';
 
+function ReadState({ state, retry, children }) {
+  return <>
+    <State state={state}>{children}</State>
+    {state.error && <button onClick={retry}>Try again</button>}
+  </>;
+}
+
 function Dashboard({ api, me }) {
-  const state = useLoad(() => api('/campaigns'), [me.timezone]);
+  const [filter, setFilter] = useState('all');
+  const [version, refresh] = useState(0);
+  const state = useLoad(() => api('/campaigns'), [me.timezone, version]);
   return (
     <>
       <header className="hero">
-        <p className="eyebrow">The Campaign Ledger / 01</p>
         <h1>Your campaigns</h1>
-        <p className="quiet">Keep the party together, one session at a time.</p>
+        <p className="quiet">Regular schedule and next game · {me.timezone}</p>
       </header>
-      <State state={state}>
-        {(rows) =>
-          rows.length ? (
-            <div className="grid">
-              {rows.map((c) => (
-                <a className="card campaign" key={c.id} href={`/campaigns/${c.id}`}>
-                  <div className="section-head">
-                    <span className="eyebrow">{c.shortName}</span>
-                    <Badge status={c.status} />
-                  </div>
-                  <h2>{c.name}</h2>
-                  <p className="quiet">
-                    {c.system} · GM {c.gm}
-                  </p>
-                  <strong>{c.recurrence}</strong>
-                  <div className="next">
-                    <small>NEXT SESSION</small>
-                    {c.next ? (
-                      <>
-                        <strong>
-                          Session {c.next.number}
-                          {c.next.content?.title && ` · ${c.next.content.title}`}
-                        </strong>
-                        <time dateTime={c.next.startsAt}>{when(c.next.startsAt, me.timezone, 'full')}</time>
-                      </>
-                    ) : (
-                      <span>Nothing scheduled</span>
-                    )}
-                  </div>
-                </a>
-              ))}
-            </div>
-          ) : (
-            <p className="panel">No campaigns assigned to this Discord ID.</p>
-          )
-        }
-      </State>
       {me.admin && (
         <details className="panel create">
-          <summary>Create a campaign</summary>
+          <summary className="button primary">Create a campaign</summary>
           <CampaignForm
             api={api}
             bot={me.botLookup}
@@ -78,6 +48,46 @@ function Dashboard({ api, me }) {
           />
         </details>
       )}
+      <ReadState state={state} retry={() => refresh(v => v + 1)}>
+        {(rows) => {
+          const shown = rows.filter(c => filter === 'all' || c.status === filter);
+          return <>
+            <div className="section-head campaign-filter">
+              <p role="status" className="quiet">{shown.length} {shown.length === 1 ? 'campaign' : 'campaigns'}</p>
+              <Field label="Status">
+                <select value={filter} onChange={e => setFilter(e.target.value)}>
+                  {Object.entries({ all: 'All', active: 'Active', setup: 'Setup', paused: 'Paused', ended: 'Archived' }).map(([value, label]) =>
+                    <option key={value} value={value}>{label}</option>)}
+                </select>
+              </Field>
+            </div>
+            <div className="campaign-list">
+              {shown.length > 0 && <div className="campaign-list-head" aria-hidden="true">
+                <span>Campaign</span><span>Regular schedule</span><span>Next session</span><span>Status</span>{me.admin && <span>Settings</span>}
+              </div>}
+              {shown.map(c => (
+                <article className="campaign-row" key={c.id}>
+                  <div>
+                    <a href={`/campaigns/${c.id}`}><h2>{c.name}</h2></a>
+                    <small>{c.shortName} · {c.system} · GM {c.gm}</small>
+                  </div>
+                  <div><small className="campaign-column-label">Regular schedule</small><span>{c.recurrence}</span></div>
+                  <div>
+                    <small className="campaign-column-label">Next session</small>
+                    {c.status === 'ended' ? <span className="quiet">No future sessions</span> : c.next ? <>
+                      <time dateTime={c.next.startsAt}>{when(c.next.startsAt, me.timezone, 'full')}</time>
+                      <small>Session {c.next.number}{c.next.content?.title && ` · ${c.next.content.title}`}</small>
+                    </> : <span className="quiet">Nothing scheduled</span>}
+                  </div>
+                  <Badge status={c.status === 'ended' ? 'Archived' : c.status} />
+                  {me.admin && <a className="button" href={`/campaigns/${c.id}?tab=configure`} aria-label={`Configure ${c.name}`}>Configure</a>}
+                </article>
+              ))}
+              {!shown.length && <p className="panel">{rows.length ? 'No campaigns match this status.' : me.admin ? 'No campaigns yet. Create a campaign to get started.' : 'No campaigns assigned to this Discord ID.'}</p>}
+            </div>
+          </>;
+        }}
+      </ReadState>
     </>
   );
 }
@@ -107,7 +117,7 @@ function Keys({ api, me }) {
             <p>It will not be shown again.</p>
             <code>{fresh}</code>
             <div className="actions">
-              <Task>
+              <Task key={fresh} success="Key copied.">
                 {(run, busy) => (
                   <button disabled={busy} onClick={() => run(() => navigator.clipboard.writeText(fresh))}>
                     Copy key
@@ -142,7 +152,7 @@ function Keys({ api, me }) {
             </fieldset>
           </Form>
         </section>
-        <State state={state}>
+        <ReadState state={state} retry={() => set(v => v + 1)}>
           {(rows) =>
             rows.length ? (
               rows.map((row) => (
@@ -188,7 +198,7 @@ function Keys({ api, me }) {
               <p className="quiet">No API keys issued.</p>
             )
           }
-        </State>
+        </ReadState>
       </div>
     </>
   );
@@ -206,7 +216,7 @@ function Processing({ api, me }) {
       <header className="hero">
         <p className="eyebrow">Superadmin / Workflows</p>
         <h1>Processing</h1>
-        <p className="quiet">Review external workflow results. A retry request can be claimed once.</p>
+        <p className="quiet">Review external workflow results. Request a retry for an external worker to claim once; this does not run processing immediately.</p>
       </header>
       <div className="actions">
         <Field label="Status">
@@ -224,7 +234,7 @@ function Processing({ api, me }) {
         </Field>
         <button onClick={() => refresh((v) => v + 1)}>Refresh</button>
       </div>
-      <State state={state}>
+      <ReadState state={state} retry={() => refresh(v => v + 1)}>
         {({ rows, more }) => (
           <>
             <div className="stack">
@@ -293,7 +303,7 @@ function Processing({ api, me }) {
             <PageNav offset={offset} more={more} size={50} set={setOffset} />
           </>
         )}
-      </State>
+      </ReadState>
     </>
   );
 }
@@ -318,17 +328,19 @@ function SignedIn({ initial }) {
             <small className="build-label">{__BUILD_VERSION__}</small>
           </div>
           <nav aria-label="Main navigation">
-            <a href="/">Campaigns</a>
+            <a href="/" aria-current={route === '/' || id ? 'page' : undefined}>Campaigns</a>
             {me.admin && (
               <>
                 <a href={calendarQuery.size ? `/admin/calendar?${calendarQuery}` : '/admin/calendar'} aria-current={route === '/admin/calendar' ? 'page' : undefined}>Calendar</a>
-                <a href="/admin/processing">Processing</a>
-                <a href="/admin/keys">API keys</a>
+                <a href="/admin/processing" aria-current={route === '/admin/processing' ? 'page' : undefined}>Processing</a>
+                <a href="/admin/keys" aria-current={route === '/admin/keys' ? 'page' : undefined}>API keys</a>
               </>
             )}
+          </nav>
             <details className="profile">
-              <summary>{me.handle}</summary>
+              <summary><span>{me.handle}</span></summary>
               <div className="profile-panel">
+                <p className="quiet">{me.admin ? 'Superadmin · all campaigns' : 'GM · assigned campaigns'}</p>
                 <Form
                   label="Save timezone"
                   onSave={async (data) =>
@@ -360,7 +372,6 @@ function SignedIn({ initial }) {
                 </Task>
               </div>
             </details>
-          </nav>
         </div>
       </header>
       <main id="main">
@@ -388,7 +399,8 @@ function SignedIn({ initial }) {
   );
 }
 function App() {
-  const state = useLoad(() => request('/me'), []);
+  const [version, refresh] = useState(0);
+  const state = useLoad(() => request('/me'), [version]);
   if (state.error?.status === 401)
     return (
       <main id="main" className="entry">
@@ -406,7 +418,8 @@ function App() {
         </div>
       </main>
     );
-  return <State state={state}>{(initial) => <SignedIn initial={initial} />}</State>;
+  if (!state.value) return <main id="main" className="entry"><div><ReadState state={state} retry={() => refresh(v => v + 1)} /></div></main>;
+  return <SignedIn initial={state.value} />;
 }
 const loginQuery = new URLSearchParams(location.search);
 if (/^\/auth\/login\/?$/i.test(location.pathname) && !loginQuery.has('tz')) {

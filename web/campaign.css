@@ -1,0 +1,33 @@
+.campaign-ledger { min-width: 0; overflow-wrap: anywhere; }
+.campaign-heading { padding-block: .5rem 1rem; }
+.campaign-heading .section-head { justify-content: flex-start; gap: .65rem 1rem; }
+.campaign-heading h1 { margin: 0; font-size: clamp(2rem, 5vw, 3rem); }
+.campaign-heading .back { margin-bottom: .75rem; }
+.campaign-ledger .tabbar { gap: .25rem; padding-bottom: 0; }
+.campaign-ledger .tabbar button { flex: 1 1 0; min-width: 44px; padding-inline: .45rem; background: transparent; border: 0; border-radius: 0; border-bottom: 3px solid transparent; }
+.campaign-ledger .tabbar button[aria-pressed='true'] { border-bottom-color: var(--gold); }
+.campaign-ledger .session { padding: .75rem 1rem; border-radius: .4rem; }
+.campaign-ledger .session-featured { background: var(--plum); padding: clamp(.75rem, 3vw, 1.5rem); border-color: #95839f; }
+.session-ledger { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+.session-description { flex: 1 1 12rem; min-width: 0; }
+.session-description h3 { margin: .2rem 0; font-size: 1.2rem; }
+.session-description time, .session-description small { display: block; color: var(--muted); }
+.session-featured .session-description h3 { font-size: 1.55rem; }
+.session-stamp { display: grid; justify-items: center; align-content: center; min-width: 5rem; padding: .5rem; border: 1px solid var(--edge); color: var(--gold); text-align: center; }
+.session-stamp strong { font: 2.5rem/1 Georgia, serif; }
+.session-stamp small { color: var(--muted); }
+.campaign-ledger .session-editor { margin: 0; border-top: 1px solid var(--edge); }
+.campaign-ledger .session-editor:first-of-type { margin-top: .45rem; }
+.campaign-ledger .session .subtle { margin: 0; }
+.campaign-ledger .session-selected { border-color: var(--gold); }
+.campaign-ledger input:not([type='checkbox']), .campaign-ledger select, .campaign-ledger textarea { font-size: max(16px, 1rem); }
+.campaign-ledger summary { min-height: 44px; }
+.campaign-ledger .campaign-feedback, .campaign-ledger .campaign-drafts { margin-bottom: 1rem; }
+.campaign-feedback { padding: .5rem 1rem; border-left: 3px solid var(--gold); background: var(--paper); }
+.draft-item { border-top: 1px solid var(--edge); padding-block: .5rem; }
+.campaign-ledger .restore-dialog { max-height: calc(100dvh - 2rem); overflow: auto; }
+@media (max-width: 390px) {
+  .campaign-ledger .tabbar button { font-size: .85rem; }
+  .session-stamp { min-width: 4rem; }
+  .session-description { flex-basis: 9rem; }
+}

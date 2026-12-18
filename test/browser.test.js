@@ -184,9 +184,9 @@ const calendarWeek = {
   today: '2026-12-31', monday: '2026-12-28', minDate: '2024-10-15', maxDate: '2027-12-31',
 };
 
-async function openCalendar(t, handler, timezone = 'UTC', locale) {
+async function openCalendar(t, handler, timezone = 'UTC', locale, viewport = { width: 1280, height: 900 }) {
   const { page, base } = await fixture(t, {
-    me: account({ admin: true, timezone }), locale,
+    me: account({ admin: true, timezone }), locale, viewport,
     routes: { 'GET /admin/calendar': handler },
   });
   await page.goto(`${base}/admin/calendar`);
@@ -199,8 +199,8 @@ test('calendar separates campaign state from skipped games and stacks overlappin
     title: '', teaser: '', skipped: false, extra: false, status: 'active',
   };
   const rows = [
-    { name: 'First game', title: 'Beyond the horizon '.repeat(10) },
-    { name: 'Second game', startsAt: '2026-12-30T18:15:00Z', extra: true },
+    { name: 'First game', title: 'Beyond the horizon '.repeat(10), teaser: 'Long teaser\n'.repeat(150) },
+    { name: 'Second game', campaignId: `${campaignId.slice(0, -1)}2`, startsAt: '2026-12-30T18:15:00Z', extra: true },
     { name: 'Old game', status: 'ended' },
     { name: 'Sleeping game', status: 'paused' },
     { name: 'New game', status: 'setup' },
@@ -210,6 +210,8 @@ test('calendar separates campaign state from skipped games and stacks overlappin
   const game = name => page.getByRole('button').filter({ hasText: name });
   await game('First game').waitFor();
   await game('Old game').waitFor();
+  assert.equal(await button(page, 'Timeline').getAttribute('aria-pressed'), 'true');
+  assert.match(await page.locator('.calendar-summary').innerText(), /3 entries · 3 hidden/);
   for (const [filter, name] of [[/paused/i, 'Sleeping game'], [/setup/i, 'New game'], [/skipped/i, 'Missed game']]) {
     assert.equal(await game(name).count(), 0);
     const check = page.getByRole('checkbox', { name: filter });
@@ -218,17 +220,74 @@ test('calendar separates campaign state from skipped games and stacks overlappin
     await check.uncheck();
     assert.equal(await game(name).count(), 0);
   }
-  for (const width of [320, 550, 815, 1280]) {
-    await page.setViewportSize({ width, height: 900 });
-    assert.ok(await noOverflow(page), `Calendar overflow at ${width}`);
-    const a = await game('First game').boundingBox(), b = await game('Second game').boundingBox();
-    assert.ok(a.y + a.height <= b.y || b.y + b.height <= a.y);
+  for (const mode of ['Agenda', 'Timeline']) {
+    await button(page, mode).click();
+    for (const width of [320, 390, 551, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(await noOverflow(page), `Calendar ${mode} overflow at ${width}`);
+      const a = await game('First game').boundingBox(), b = await game('Second game').boundingBox();
+      assert.ok(a.height >= 44 && b.height >= 44);
+      assert.ok(a.y + a.height <= b.y || b.y + b.height <= a.y);
+    }
   }
+  const band = game('First game').locator('.calendar-duration');
+  const other = game('Second game').locator('.calendar-duration');
+  assert.notEqual(await band.evaluate(el => getComputedStyle(el).backgroundColor), await other.evaluate(el => getComputedStyle(el).backgroundColor));
+  assert.ok((await band.boundingBox()).x < (await other.boundingBox()).x);
+  const axis = await page.locator('.calendar-ruler > div').boundingBox();
+  const track = await game('First game').locator('.calendar-track').boundingBox();
+  assert.ok(Math.abs(axis.x - track.x) < 2 && Math.abs(axis.width - track.width) < 2);
   await game('First game').click();
   const dialog = page.getByRole('dialog');
   assert.ok((await dialog.textContent()).includes(rows[0].title.trim()));
   assert.equal(await dialog.getByRole('link', { name: 'View in campaign' }).getAttribute('href'),
     `${campaignPath}?around=${rows[0].id}&date=${calendarWeek.today}`);
+  assert.equal(await dialog.evaluate(el => el.scrollTop), 0);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'calendar-session');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.ok(await game('First game').evaluate(el => el === document.activeElement));
+});
+
+test('calendar phone filters distinguish hidden games from an empty week', async t => {
+  const page = await openCalendar(t, reply({ ...calendarWeek, rows: [{
+    id: 'hidden', campaignId, name: 'Hidden game', gm: 'fixture-gm', status: 'paused',
+    startsAt: '2026-12-30T18:00:00Z', duration: 60, number: 1, skipped: true,
+  }] }), 'UTC', 'en-US', { width: 390, height: 844 });
+  await page.getByText('All entries are hidden. Turn on the filters to see them.').waitFor();
+  const game = page.getByRole('button', { name: /Hidden game/ });
+  const days = page.locator('.calendar-day');
+  assert.equal(await button(page, 'Agenda').getAttribute('aria-pressed'), 'true');
+  assert.equal(await days.count(), 0);
+  const paused = page.getByRole('checkbox', { name: 'Paused campaigns' });
+  const skipped = page.getByRole('checkbox', { name: 'Skipped sessions' });
+  assert.equal(await paused.isVisible(), false);
+  await button(page, 'Filters (0)').click();
+  await paused.check();
+  assert.equal(await game.count(), 0);
+  await skipped.check();
+  await game.waitFor();
+  assert.match(await page.locator('.calendar-summary').innerText(), /1 entry · 0 hidden/);
+  assert.equal(await days.count(), 1);
+  assert.ok(await days.filter({ has: game }).isVisible());
+  assert.deepEqual(await game.locator('.badge').allTextContents(), ['paused', 'skipped']);
+  await button(page, 'Timeline').click();
+  assert.equal(await days.count(), 7);
+  assert.equal(await page.locator('.calendar-empty').count(), 6);
+  assert.ok(await game.isVisible());
+  await button(page, 'Agenda').click();
+  assert.equal(await days.count(), 1);
+  await button(page, 'Filters (2)').click();
+  assert.equal(await skipped.isVisible(), false);
+  await button(page, 'Filters (2)').click();
+  await button(page, 'Clear filters').click();
+  assert.equal(await game.count(), 0);
+  assert.match(await page.locator('.calendar-summary').innerText(), /0 entries · 1 hidden/);
+  assert.equal(await days.count(), 0);
+  assert.ok(await noOverflow(page));
+  await button(page, 'Timeline').click();
+  assert.equal(await days.count(), 7);
+  assert.equal(await page.locator('.calendar-empty').count(), 7);
 });
 
 async function assertCalendarRange(card, expected) {
@@ -292,6 +351,7 @@ test('calendar navigation crosses years and stops at retained history and the la
   });
   const displayed = date => page.locator(`time[datetime="${date}"]`).waitFor();
   await displayed('2026-12-28');
+  await page.getByText('No games scheduled this week.', { exact: true }).waitFor();
   const historyLength = await page.evaluate(() => history.length);
   await button(page, 'Next week').click();
   await displayed('2027-01-04');
@@ -299,6 +359,12 @@ test('calendar navigation crosses years and stops at retained history and the la
   await displayed('2026-12-28');
   const year = page.getByRole('combobox', { name: 'Year' });
   const month = page.getByRole('combobox', { name: 'Month' });
+  await page.setViewportSize({ width: 320, height: 840 });
+  assert.equal(await month.isVisible(), false);
+  await button(page, 'Jump to').click();
+  assert.ok(await month.isVisible());
+  assert.equal(await month.evaluate(el => getComputedStyle(el).fontSize), '16px');
+  assert.ok(await noOverflow(page));
   await year.selectOption('2024');
   await displayed('2024-12-01');
   await month.selectOption('10');
@@ -324,6 +390,7 @@ test('calendar navigation crosses years and stops at retained history and the la
     ['2030-01-01', calendarWeek.maxDate, calendarWeek.maxDate],
   ]) {
     await page.goto(`${path}?date=${query}`);
+    await button(page, 'Timeline').click();
     await displayed(visible);
     assert.equal(new URL(page.url()).searchParams.get('date'), normalized);
   }
@@ -359,7 +426,7 @@ test('schedule interleaves skipped dates and browses playable offsets without du
   const dates = () => cards.locator('time').evaluateAll(times => times.map(time => time.dateTime));
   const at = row => cards.filter({ has: page.locator(`time[datetime="${row.startsAt}"]`) });
   await section(at(near), 'Skipped').waitFor();
-  assert.deepEqual(await dates(), [latest, near, ...c.next].map(row => row.startsAt));
+  assert.deepEqual(await dates(), [...c.next, near, latest].map(row => row.startsAt));
   assert.equal(await at(near).getByRole('heading').count(), 0);
   assert.equal(await button(at(near), 'Restore session').count(), 0);
   await button(page, 'Browse further').click();
@@ -371,7 +438,7 @@ test('schedule interleaves skipped dates and browses playable offsets without du
   await section(at(far), 'Skipped').waitFor();
   await button(page, 'Skipped slots').click();
   await section(at(newer), 'Skipped').waitFor();
-  assert.deepEqual(await dates(), [latest, near, ...c.next, far, farther, newer, older].map(row => row.startsAt));
+  assert.deepEqual(await dates(), [...c.next, near, latest, far, farther, newer, older].map(row => row.startsAt));
 });
 
 test('focused Session 0 restoration supports Escape and retry, then retains the selected date', async t => {
@@ -451,7 +518,8 @@ test('calendar opens a focused schedule, keeps its week and reloads the focus af
     },
   } });
   const calendar = `${base}/admin/calendar`;
-  const focused = (id) => `${base}${campaignPath}?around=${id}&date=${origin}`;
+  const context = `date=${origin}&show=setup&view=timeline`;
+  const focused = (id) => `${base}${campaignPath}?around=${id}&${context}`;
   const selected = page.getByRole('article').filter({ hasText: 'Selected from calendar' });
   const calendarSlot = page.getByRole('button').filter({ hasText: c.name }).first();
   const calendarLink = page.getByRole('link', { name: 'Calendar', exact: true });
@@ -462,6 +530,11 @@ test('calendar opens a focused schedule, keeps its week and reloads the focus af
     await selected.waitFor();
   };
   await page.goto(calendar);
+  assert.equal(await button(page, 'Agenda').getAttribute('aria-pressed'), 'true');
+  await button(page, 'Filters (0)').click();
+  await page.getByRole('checkbox', { name: 'Setup campaigns' }).check();
+  await button(page, 'Filters (1)').click();
+  await button(page, 'Timeline').click();
   await button(page, 'Next week').click();
   await open();
   await page.getByRole('heading', { name: 'Sessions around January 4, 2027' }).waitFor();
@@ -475,10 +548,16 @@ test('calendar opens a focused schedule, keeps its week and reloads the focus af
   assert.equal(await button(page, 'Browse further').count(), 0);
   assert.ok(await button(page, 'Later sessions').isDisabled());
   await page.goBack();
-  await page.waitForURL(`${calendar}?date=${origin}`);
+  await page.waitForURL(url => url.pathname === '/admin/calendar' && url.searchParams.get('date') === origin && url.searchParams.get('show') === 'setup' && url.searchParams.get('view') === 'timeline');
+  assert.equal(await button(page, 'Timeline').getAttribute('aria-pressed'), 'true');
+  await button(page, 'Filters (1)').click();
+  assert.ok(await page.getByRole('checkbox', { name: 'Setup campaigns' }).isChecked());
   await open();
   await calendarLink.click();
-  await page.waitForURL(`${calendar}?date=${origin}`);
+  await page.waitForURL(url => url.pathname === '/admin/calendar' && url.searchParams.get('date') === origin && url.searchParams.get('show') === 'setup' && url.searchParams.get('view') === 'timeline');
+  assert.equal(await button(page, 'Timeline').getAttribute('aria-pressed'), 'true');
+  await button(page, 'Filters (1)').click();
+  assert.ok(await page.getByRole('checkbox', { name: 'Setup campaigns' }).isChecked());
   await open();
   await button(page, 'Earlier sessions').click();
   await page.waitForURL(focused(earlier.id));
@@ -495,7 +574,7 @@ test('calendar opens a focused schedule, keeps its week and reloads the focus af
   await button(page, 'Return to current schedule').click();
   await page.getByRole('heading', { name: 'Upcoming sessions' }).waitFor();
   assert.equal(new URL(page.url()).searchParams.has('around'), false);
-  assert.equal(await calendarLink.getAttribute('href'), `/admin/calendar?date=${origin}`);
+  assert.equal(await calendarLink.getAttribute('href'), `/admin/calendar?${context}`);
   await page.goto(focused('stale'));
   await page.getByRole('status').filter({ hasText: 'The selected session is no longer available.' }).waitFor();
   await page.getByRole('heading', { name: 'Upcoming sessions' }).waitFor();
@@ -525,8 +604,8 @@ test('dashboard saves the account timezone and uses it on campaign pages', async
   const label = await buildLabel.innerText();
   const series = pkg.version.split('.').slice(0, 2).join('.');
   assert.match(label, new RegExp(`^v${RegExp.escape(series)}\\.(0|[1-9]\\d*)$`));
-  const card = page.getByRole('link', { name: /Fixture Vale/ });
-  assert.match(await card.innerText(), /GM fixture-gm\s+Sunday · Every 2 weeks\s+NEXT SESSION/);
+  const card = page.getByRole('article').filter({ has: page.getByRole('link', { name: 'Fixture Vale' }) });
+  assert.match(await card.innerText(), /GM fixture-gm\s+Regular schedule\s+Sunday · Every 2 weeks\s+Next session/);
   await page.locator('.profile summary').click();
   await field(page, 'Your IANA timezone').fill('Asia/Tokyo');
   assert.deepEqual(await submit(page, 'PATCH', '/me', () => button(page, 'Save timezone').click()), {
@@ -535,9 +614,9 @@ test('dashboard saves the account timezone and uses it on campaign pages', async
   await card.getByText('Monday · Every 2 weeks', { exact: true }).waitFor();
   await page.locator('.profile summary').click();
   assert.match(await card.locator('time').innerText(), /lundi.*19:00/);
-  assert.match(await page.getByRole('link', { name: /Manual campaign/ }).innerText(), /No fixed schedule\s+NEXT SESSION\s+Nothing scheduled/);
+  assert.match(await page.getByRole('article').filter({ has: page.getByRole('link', { name: 'Manual campaign' }) }).innerText(), /No fixed schedule\s+Next session\s+Nothing scheduled/);
   assert.ok(await noOverflow(page));
-  await card.click();
+  await card.getByRole('link', { name: 'Fixture Vale' }).click();
   await page.getByRole('heading', { name: 'The Crossing' }).waitFor();
   assert.match(await page.locator('time').innerText(), /lundi.*19:00/);
   assert.equal(await buildLabel.innerText(), label);
@@ -794,14 +873,93 @@ test('admin edits campaign settings without changing the locked starting number 
   await section(page, 'Saved.').waitFor();
 });
 
+test('admin dashboard filters campaigns and profile stays within narrow viewports', async (t) => {
+  const me = { ...account({ admin: true }), handle: 'a'.repeat(100) };
+  const c = campaign();
+  const row = { ...c, gm: me.handle, next: c.next[0], recurrence: 'Every week' };
+  const { page, base } = await fixture(t, { me, routes: {
+    'GET /campaigns': reply([row, { ...row, id: 'paused-id', name: 'Paused fixture', status: 'paused', next: null }]),
+  } });
+  await page.goto(base);
+  const configure = page.getByRole('link', { name: 'Configure Fixture Vale' });
+  assert.equal(await configure.getAttribute('href'), `${campaignPath}?tab=configure`);
+  assert.equal(await page.getByRole('link', { name: 'Campaigns' }).getAttribute('aria-current'), 'page');
+  await field(page, 'Status').selectOption('paused');
+  assert.equal(await configure.count(), 0);
+  await page.getByRole('link', { name: 'Paused fixture', exact: true }).waitFor();
+  await field(page, 'Status').selectOption('ended');
+  await section(page, 'No campaigns match this status.').waitFor();
+  await field(page, 'Status').selectOption('all');
+  await page.locator('.profile summary').click();
+  const panel = page.locator('.profile-panel');
+  for (const width of [320, 390, 551, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    const box = await panel.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= width, `Profile at ${width}px`);
+    assert.ok(await noOverflow(page), `Dashboard at ${width}px`);
+    assert.equal(await field(page, 'Your IANA timezone').evaluate(el => getComputedStyle(el).fontSize), '16px');
+  }
+});
+
+test('campaign status actions confirm separately and never save unrelated drafts', async (t) => {
+  const c = adminCampaign();
+  c.status = 'setup';
+  const writes = [];
+  const { page, base } = await fixture(t, { me: account({ admin: true }), routes: {
+    [`GET ${campaignPath}`]: () => reply(c),
+    [`PATCH ${campaignPath}`]: request => {
+      const data = request.postDataJSON();
+      writes.push(data);
+      if (writes.length === 1) return error(409, 'Foundry world already used');
+      c.status = data.status;
+      return reply({ ok: true });
+    },
+  } });
+  await page.goto(`${base}${campaignPath}`);
+  await button(page, 'Configure').click();
+  const name = field(page, 'Campaign name');
+  await name.fill(''); // Even an invalid unrelated draft must not be submitted or cleared.
+  const confirmAction = async (label, accept) => {
+    page.once('dialog', dialog => accept ? dialog.accept() : dialog.dismiss());
+    await button(page, label).click();
+  };
+  await confirmAction('Activate campaign', true);
+  await section(page, 'Foundry world already used').waitFor();
+  assert.equal(await name.inputValue(), '');
+  await confirmAction('Activate campaign', true);
+  await section(page, 'Published. Readers can see the schedule.').waitFor();
+  await confirmAction('Pause campaign', false);
+  assert.equal(writes.length, 2);
+  await confirmAction('Pause campaign', true);
+  await button(page, 'Resume campaign').waitFor();
+  await confirmAction('Resume campaign', true);
+  await button(page, 'Pause campaign').waitFor();
+  await confirmAction('Archive campaign…', false);
+  assert.equal(writes.length, 4);
+  assert.equal(await name.inputValue(), '');
+  await confirmAction('Archive campaign…', true);
+  await section(page, 'Closed permanently. Past sessions are retained.').waitFor();
+  assert.deepEqual(writes.map(data => data.status), ['active', 'active', 'paused', 'active', 'ended']);
+  for (const data of writes) {
+    assert.equal(data.name, c.name);
+    assert.equal(data.gmName, c.cast[0].discordName);
+    assert.ok(!Object.hasOwn(data, 'settings') && !Object.hasOwn(data, 'rule'));
+  }
+  assert.equal(await name.inputValue(), '');
+  assert.equal(await button(page, 'Archive campaign…').count(), 0);
+});
+
 test('dashboard shows a server load error instead of an empty campaign list', async (t) => {
   const message = 'Unexpected server error';
-  const { page, base } = await fixture(t, { routes: { 'GET /campaigns': error(500, message) } });
+  let reads = 0;
+  const { page, base } = await fixture(t, { routes: { 'GET /campaigns': () => ++reads === 1 ? error(500, message) : reply([]) } });
   await page.goto(base);
   const alert = page.getByRole('alert');
   await alert.waitFor();
   assert.equal(await alert.innerText(), message);
   assert.equal(await section(page, 'No campaigns assigned to this Discord ID.').count(), 0);
+  await button(page, 'Try again').click();
+  await section(page, 'No campaigns assigned to this Discord ID.').waitFor();
 });
 
 test('rejected slot edit keeps the draft and leaves the displayed session unchanged', async (t) => {
@@ -823,6 +981,109 @@ test('rejected slot edit keeps the draft and leaves the displayed session unchan
   assert.equal(await duration.inputValue(), '105');
   assert.match(await page.locator('time').innerText(), /90 min/);
   assert.equal(await button(form, 'Save').isEnabled(), true);
+});
+
+test('session drafts survive partial saves, tabs and reload and guard sibling skips', async t => {
+  const c = campaign();
+  const sibling = { ...c.next[0], id: 'sibling', number: 1, startsAt: '2090-01-09T10:00:00Z', content: { title: 'Another game', teaser: '' } };
+  c.next.push(sibling);
+  let skips = 0;
+  const { page, base } = await fixture(t, { routes: {
+    [`GET ${campaignPath}`]: () => reply(c),
+    [`PATCH ${slotPath}`]: request => { Object.assign(c.next[0], request.postDataJSON()); return reply({ ok: true }); },
+    [`PATCH ${campaignPath}/content/0`]: request => { Object.assign(c.next[0].content, request.postDataJSON()); return reply({ ok: true }); },
+    [`PUT ${campaignPath}/slots/sibling/skip`]: request => {
+      assert.deepEqual(request.postDataJSON(), { skipped: true });
+      skips++;
+      Object.assign(sibling, { skipped: true, number: null, content: null });
+      return reply({ ok: true });
+    },
+  } });
+  await page.goto(`${base}${campaignPath}?tab=configure`);
+  const first = page.locator('article.session-featured');
+  const other = page.locator('article.session').filter({ hasText: 'Another game' });
+  await section(first, 'Edit title or teaser').click();
+  await field(first, 'Teaser').fill('Unfinished player teaser');
+  await section(other, 'Edit title or teaser').click();
+  await field(other, 'Title').fill('Sibling draft');
+  const timing = await editSlot(page);
+  await field(timing, 'Duration (minutes)').fill('105');
+  assert.deepEqual(await submit(page, 'PATCH', slotPath, () => button(timing, 'Save').click()), { status: 200, data: { duration: 105 } });
+  await first.locator('time').filter({ hasText: '105 min' }).waitFor();
+  await button(page, 'Cast').click();
+  await button(page, 'Schedule').click();
+  await page.reload();
+  await section(first, 'Edit title or teaser').click();
+  assert.equal(await field(first, 'Teaser').inputValue(), 'Unfinished player teaser');
+  await button(other, 'Skip session').click();
+  const dialog = page.getByRole('dialog', { name: 'Skip session?' });
+  assert.match(await dialog.innerText(), /Session 1.*Titles and teasers follow/s);
+  await button(dialog, 'Skip session').click();
+  await dialog.getByRole('alert').filter({ hasText: 'Save or discard all session drafts' }).waitFor();
+  assert.equal(skips, 0);
+  await button(dialog, 'Cancel').click();
+  await section(other, 'Edit title or teaser').click();
+  assert.equal(await field(other, 'Title').inputValue(), 'Sibling draft');
+  await button(other, 'Discard draft').click();
+  assert.equal(await field(other, 'Title').inputValue(), 'Another game');
+  const text = first.locator('details').filter({ hasText: 'Edit title or teaser' });
+  assert.deepEqual(await submit(page, 'PATCH', `${campaignPath}/content/0`, () => button(text, 'Save').click()), { status: 200, data: { teaser: 'Unfinished player teaser' } });
+  await first.locator('p.prose').filter({ hasText: 'Unfinished player teaser' }).waitFor();
+  assert.equal(await page.locator('.campaign-drafts').count(), 0);
+  await button(other, 'Skip session').click();
+  await button(dialog, 'Cancel').click();
+  assert.equal(skips, 0);
+  await button(other, 'Skip session').click();
+  await button(dialog, 'Skip session').click();
+  await page.locator('#session-sibling.skipped').waitFor();
+  assert.equal(skips, 1);
+});
+
+test('successful session write with failed refresh remains read-only until GET retry', async t => {
+  const c = campaign();
+  let reads = 0, writes = 0;
+  const { page, base } = await fixture(t, { routes: {
+    [`GET ${campaignPath}`]: () => ++reads === 2 ? error(503, 'Read unavailable') : reply(c),
+    [`PATCH ${slotPath}`]: request => { writes++; Object.assign(c.next[0], request.postDataJSON()); return reply({ ok: true }); },
+  } });
+  await page.goto(`${base}${campaignPath}`);
+  const form = await editSlot(page);
+  await button(form, 'Save').click();
+  assert.equal(await page.getByText('Saved.', { exact: true }).count(), 0);
+  await field(form, 'Duration (minutes)').fill('105');
+  await submit(page, 'PATCH', slotPath, () => button(form, 'Save').click());
+  await page.getByRole('alert').filter({ hasText: 'The change was saved' }).waitFor();
+  await section(page, 'Changes saved.').waitFor();
+  assert.equal(await page.locator('[inert] article.session').count(), 1);
+  await button(page, 'Cast').click();
+  await section(page, 'Changes saved.').waitFor();
+  await button(page, 'Schedule').click();
+  await button(page, 'Retry refresh').click();
+  await page.locator('time').filter({ hasText: '105 min' }).waitFor();
+  assert.deepEqual([reads, writes], [3, 1]);
+  await page.waitForFunction(() => document.activeElement?.classList.contains('session'));
+  assert.equal(await page.locator('.campaign-drafts').count(), 0);
+  const reopened = await editSlot(page);
+  for (const width of [320, 390, 551, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.ok(await noOverflow(page), `campaign overflow at ${width}px`);
+    assert.ok(await field(reopened, 'Duration (minutes)').evaluate(el => el.getBoundingClientRect().height >= 44 && parseFloat(getComputedStyle(el).fontSize) >= 16));
+  }
+});
+
+test('admin configure shortcut and empty cast and audit states', async t => {
+  const c = adminCampaign();
+  c.cast = [];
+  const { page, base } = await fixture(t, { me: account({ admin: true }), routes: {
+    [`GET ${campaignPath}`]: reply(c),
+    [`GET ${campaignPath}/audit`]: reply({ rows: [], more: false }),
+  } });
+  await page.goto(`${base}${campaignPath}?tab=configure`);
+  assert.equal(await button(page, 'Configure').getAttribute('aria-pressed'), 'true');
+  await button(page, 'Cast').click();
+  await section(page, 'No cast members yet.').waitFor();
+  await button(page, 'Audit').click();
+  await section(page, 'No audit events on this page.').waitFor();
 });
 
 test('admin can request a processing retry and sees it queued after refresh', async (t) => {
