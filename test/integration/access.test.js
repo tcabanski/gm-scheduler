@@ -9,7 +9,7 @@ function checkMatrix(prefix, cases) {
   const router = app.router.stack.find(layer => layer.handle.stack && layer.match(prefix)).handle;
   const routes = router.stack.filter(layer => layer.route);
   const covered = cases.map(([, method, path]) => {
-    const match = routes.find(layer => layer.route.methods[method.toLowerCase()] && layer.match(path.slice(prefix.length)));
+    const match = routes.find(layer => layer.route.methods[method.toLowerCase()] && layer.match(path.split('?')[0].slice(prefix.length)));
     assert.ok(match, `Unknown route in access matrix: ${method} ${path}`);
     return `${method} ${match.route.path}`;
   });
@@ -195,7 +195,7 @@ test('v1 access requires the endpoint scope, not merely a browser session or ano
   const c = `${ui}/campaigns/${id}`;
   const { latest, next: [next] } = await call(c, 200, { as: admin });
   const keys = {};
-  for (const scope of ['schedule:read', 'workflow:read', 'processing:write', 'content:write']) {
+  for (const scope of ['schedule:read', 'workflow:read', 'processing:write', 'content:write', 'notes:write']) {
     keys[scope] = (await call(`${ui}/admin/keys`, 201, {
       as: admin, method: 'POST', body: { label: scope, scopes: [scope] },
     })).key;
@@ -206,6 +206,9 @@ test('v1 access requires the endpoint scope, not merely a browser session or ano
   const claim = `${v1}/processing/retries/claim`;
   const routes = [
     ['processing:write', 'POST', `${process}/start`],
+    ['processing:write', 'PUT', `${process}/progress`, { attempt: 1, sequence: 1, stage: 'intake', state: 'running' }],
+    ['notes:write', 'POST', `${campaign}/sessions/${latest.id}/notes`, undefined, 400],
+    ['notes:write', 'GET', `${campaign}/sessions/${latest.id}/notes?attempt=1`, undefined, 409],
     ['processing:write', 'PUT', `${process}/result`, { attempt: 1, status: 'failed', lastError: privateError }],
     ['schedule:read', 'GET', `${v1}/schedule`],
     ['schedule:read', 'GET', `${campaign}/schedule`],
@@ -217,7 +220,7 @@ test('v1 access requires the endpoint scope, not merely a browser session or ano
   ];
 
   checkMatrix(v1, routes);
-  for (const [scope, method, path, body] of routes) {
+  for (const [scope, method, path, body, expected = 200] of routes) {
     const options = { method, body };
     if (path === claim) await call(`${ui}/admin/processing/${latest.id}/retry`, 200, { as: admin, method: 'POST' });
     await deny(call, path, 401, bearer, options);
@@ -225,7 +228,7 @@ test('v1 access requires the endpoint scope, not merely a browser session or ano
     for (const [otherScope, key] of Object.entries(keys)) {
       if (otherScope !== scope) await deny(call, path, 403, `Missing ${scope} scope`, { ...options, key });
     }
-    const result = await call(path, 200, { ...options, key: keys[scope] });
+    const result = await call(path, expected, { ...options, key: keys[scope] });
     if (scope === 'schedule:read') {
       const row = Array.isArray(result) ? result[0] : result;
       assert.equal(row.id, id);

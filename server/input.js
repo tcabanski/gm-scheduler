@@ -127,4 +127,10 @@ export const cast = z.strictObject({
 export const content = z
   .strictObject({ title: text(160).optional(), teaser: text(4000).optional() })
   .refine((v) => Object.keys(v).length, 'Supply title or teaser');
-export const scopes = ['schedule:read', 'workflow:read', 'processing:write', 'content:write'];
+export const scopes = ['schedule:read', 'workflow:read', 'processing:write', 'content:write', 'notes:write'];
+export const processingProgress = z.strictObject({
+  attempt: z.int32().positive(),
+  sequence: z.int32().positive(),
+  stage: z.enum(['intake', 'writing', 'review', 'publication', 'delivery', 'cleanup']),
+  state: z.enum(['running', 'waiting', 'attention', 'interrupted']),
+});

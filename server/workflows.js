@@ -51,6 +51,9 @@ async function begin(tx, c, s, actor, now, retry) {
       processStatus: 'processing',
       attempts: { increment: 1 },
       processUpdatedAt: now,
+      progressSequence: null,
+      progressStage: null,
+      progressState: null,
       ...(retry ? { retryClaimedAt: now } : {}),
     },
   });
@@ -199,6 +202,8 @@ export function adminRoutes(router, db, config) {
         .slice(0, 50)
         .map((row) => ({
           ...processingView(row),
+          progressStage: row.progressStage,
+          progressState: row.progressState,
           campaignName: row.campaign.name,
           canRetry:
             status === 'failed' &&
@@ -235,17 +240,18 @@ export function adminRoutes(router, db, config) {
   });
 }
 
+export const scoped = (db, scope) => async (req, res, next) => {
+  const raw = /^Bearer (gms_[\w-]{43})$/.exec(req.get('authorization') || '')?.[1];
+  const key = raw && (await db.apiKey.findUnique({ where: { hash: digest(raw) } }));
+  if (!key || key.revokedAt) fail(401, 'Valid API bearer key required');
+  if (!key.scopes.includes(scope)) fail(403, `Missing ${scope} scope`);
+  req.actor = `key:${key.id}`;
+  next();
+};
+
 export function workflowRoutes(router, db) {
-  const scoped = (scope) => async (req, res, next) => {
-    const raw = /^Bearer (gms_[\w-]{43})$/.exec(req.get('authorization') || '')?.[1];
-    const key = raw && (await db.apiKey.findUnique({ where: { hash: digest(raw) } }));
-    if (!key || key.revokedAt) fail(401, 'Valid API bearer key required');
-    if (!key.scopes.includes(scope)) fail(403, `Missing ${scope} scope`);
-    req.actor = `key:${key.id}`;
-    next();
-  };
   const route = (method, path, scope, handler, authorize = () => true) =>
-    router[method](`/campaigns/:id${path}`, scoped(scope), async (req, res) => {
+    router[method](`/campaigns/:id${path}`, scoped(db, scope), async (req, res) => {
       res.json(
         await campaignTx(db, v.parse(v.uuid, req.params.id), authorize, (tx, c, now) =>
           handler(req, tx, c, now),
@@ -263,7 +269,7 @@ export function workflowRoutes(router, db) {
     status: c.status,
     routing: routing(c.settings),
   });
-  router.get('/schedule', scoped('schedule:read'), async (req, res) =>
+  router.get('/schedule', scoped(db, 'schedule:read'), async (req, res) =>
     res.json(
       (await db.campaign.findMany({ where: { status: 'active' }, orderBy: { name: 'asc' } })).map(
         publicCampaign,
@@ -295,7 +301,7 @@ export function workflowRoutes(router, db) {
     },
     active,
   );
-  router.get('/campaigns', scoped('workflow:read'), async (req, res) => {
+  router.get('/campaigns', scoped(db, 'workflow:read'), async (req, res) => {
     res.json(
       await db.campaign.findMany({
         orderBy: { name: 'asc' },
@@ -350,6 +356,24 @@ export function workflowRoutes(router, db) {
       fail(409, 'Session already attempted; failures require an admin retry');
     return begin(tx, c, s, req.actor, now, false);
   });
+  route('put', '/sessions/:slot/processing/progress', 'processing:write', async (req, tx, c, now) => {
+    const update = v.parse(v.processingProgress, req.body);
+    const s = await slotById(tx, c, v.parse(v.uuid, req.params.slot));
+    if (s.processStatus !== 'processing' || s.attempts !== update.attempt)
+      fail(409, 'No matching in-progress attempt');
+    if (s.progressSequence !== null && update.sequence <= s.progressSequence)
+      fail(409, 'Progress sequence must increase');
+    await tx.slot.update({
+      where: { id: s.id },
+      data: {
+        progressSequence: update.sequence,
+        progressStage: update.stage,
+        progressState: update.state,
+        processUpdatedAt: now,
+      },
+    });
+    return update;
+  });
   route('put', '/sessions/:slot/processing/result', 'processing:write', async (req, tx, c, now) => {
     const s = await slotById(tx, c, v.parse(v.uuid, req.params.slot));
     const { attempt, status, reason, lastError } = v.parse(
@@ -380,7 +404,7 @@ export function workflowRoutes(router, db) {
     await audit(tx, c, req.actor, 'processing.result', { id: s.id, attempt, status });
     return processingView(result);
   });
-  router.post('/processing/retries/claim', scoped('processing:write'), async (req, res) => {
+  router.post('/processing/retries/claim', scoped(db, 'processing:write'), async (req, res) => {
     const stale = new Date();
     const candidates = await db.slot.findMany({
       where: {

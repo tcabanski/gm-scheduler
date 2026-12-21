@@ -1091,12 +1091,13 @@ test('admin can request a processing retry and sees it queued after refresh', as
     id: slotId, campaignId, campaignName: 'Fixture Vale', number: 0, processStatus: 'failed', attempts: 1,
     startsAt: '2026-01-02T10:00:00.000Z', processUpdatedAt: '2026-01-02T13:00:00.000Z',
     lastError: 'Recording unavailable', retryRequestedAt: null, retryClaimedAt: null,
+    progressStage: 'review', progressState: 'attention',
   };
   const path = `/admin/processing/${slotId}/retry`;
   const { page, base } = await fixture(t, { me: account({ admin: true }), routes: {
     'GET /campaigns': reply([]),
     'GET /admin/processing': (_request, url) => reply({
-      rows: url.searchParams.get('status') === 'failed' ? [{ ...row, canRetry: !row.retryRequestedAt }] : [], more: false,
+      rows: url.searchParams.get('status') === row.processStatus ? [{ ...row, canRetry: row.processStatus === 'failed' && !row.retryRequestedAt }] : [], more: false,
     }),
     [`POST ${path}`]: () => {
       row.retryRequestedAt = '2026-01-03T10:00:00.000Z';
@@ -1106,10 +1107,48 @@ test('admin can request a processing retry and sees it queued after refresh', as
   await page.goto(base);
   await page.getByRole('link', { name: 'Processing', exact: true }).click();
   await section(page, 'Recording unavailable').waitFor();
+  await section(page, 'Last reported progress').waitFor();
+  await section(page, 'review · attention').waitFor();
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.ok(await noOverflow(page), `Overflow at ${width}px`);
+    assert.ok((await button(page, 'Request retry').boundingBox()).height >= 44);
+  }
   assert.deepEqual(await submit(page, 'POST', path, () => button(page, 'Request retry').click()), { status: 200, data: null });
   const requested = page.locator('dl > div').filter({ has: section(page, 'Retry requested') });
   await requested.locator('dd').filter({ hasText: /\d/ }).waitFor();
   assert.equal(await button(page, 'Request retry').count(), 0);
+  row.processStatus = 'processing';
+  row.attempts = 2;
+  row.progressStage = row.progressState = null;
+  await field(page, 'Status').selectOption('processing');
+  await section(page, 'Not reported').waitFor();
+  row.progressStage = 'writing';
+  row.progressState = 'running';
+  await button(page, 'Refresh').click();
+  await section(page, 'writing · running').waitFor();
+});
+
+test('admin can issue a key with only notes:write explicitly selected', async t => {
+  const { page, base } = await fixture(t, { me: account({ admin: true }), routes: {
+    'GET /admin/keys': reply([]),
+    'POST /admin/keys': reply({ key: 'fixture-key' }, 201),
+  } });
+  await page.goto(`${base}/admin/keys`);
+  const scope = page.getByRole('checkbox', { name: 'notes:write', exact: true });
+  await scope.waitFor();
+  assert.equal(await page.locator('input[name="scope"]:checked').count(), 0);
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.ok(await noOverflow(page), `Overflow at ${width}px`);
+    assert.ok((await scope.locator('..').boundingBox()).height >= 44);
+  }
+  await field(page, 'Label').fill('Fixture notes worker');
+  await scope.check();
+  assert.deepEqual(await submit(page, 'POST', '/admin/keys', () => button(page, 'Issue key').click()), {
+    status: 201, data: { label: 'Fixture notes worker', scopes: ['notes:write'] },
+  });
+  await section(page, 'Copy your new key now').waitFor();
 });
 
 test('anonymous landing links to Discord login with the browser timezone', async (t) => {

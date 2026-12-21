@@ -93,12 +93,23 @@ Contract: [openapi.yaml](openapi.yaml). `/api/ui` is a private browser API prote
 | `GET /campaigns/{id}/sessions?offset=0` | `workflow:read` | Up to 100 slot and processing-status records; includes skipped slots |
 | `POST /campaigns/{id}/sessions/{slot}/processing/start` | `processing:write` | Bind a first attempt to a started session in an active, enabled campaign |
 | `PUT /campaigns/{id}/sessions/{slot}/processing/result` | `processing:write` | Report `attempt`, `status`, and optional `reason`/`lastError` for the current attempt |
+| `PUT /campaigns/{id}/sessions/{slot}/processing/progress` | `processing:write` | Report ordered, current-attempt stage and state |
+| `POST /campaigns/{id}/sessions/{slot}/notes` | `notes:write` | Publish player PDFs once per slot; returns durable receipt |
+| `GET /campaigns/{id}/sessions/{slot}/notes?attempt=N` | `notes:write` | Read the durable publication receipt; 404 before intent exists |
 | `POST /processing/retries/claim` | `processing:write` | Atomically claim a superadmin's one-use retry; `204` when none is eligible |
 | `PATCH /campaigns/{id}/next-content` | `content:write` | Send current upcoming `slotId`, `number`, and `title` and/or `teaser`; switches/manual locks can make this a no-op |
 
 Set the optional **Title prefix** under **Campaign information**, even with processing or title automation off. Both `schedule:read` endpoints and the workflow response return it separately as `titlePrefix` (`""` when unset). Automation saves the submitted session title without adding the prefix. Clients format external headings as `[optional prefix] [campaign name] #[number]: [title]`, omitting the prefix and its following space when blank. Foundry uses `#N: Title`.
 
 Workers should record the returned attempt number and pass it back when reporting a result. An old result cannot replace a newer attempt. Send meaningful error text without secrets. **Processing** is the superadmin-only status, error and retry view. Workers are responsible for interpreting the configured processing mode, posting and delivery switches; independently configured next-content writes are enforced by this app.
+
+### GM Chronicler companion
+
+Grant `notes:write` explicitly to the companion key; existing keys are unchanged. Discord credentials stay in Scheduler. For an ended, numbered, non-skipped session in an active campaign with full processing and notes delivery enabled, POST multipart form-data with one positive integer `attempt` (the current processing attempt) and 1–5 repeated `files` parts. Each must be a player PDF starting with `%PDF-`, with a unique safe ASCII filename ending in `.pdf` (up to 120 characters; letters, digits, spaces, hyphen, underscore and dot, no paths or consecutive dots; uniqueness ignores case). Maximum combined PDF size is 8 MiB; uploads are held in memory, never stored as files. JSON requests retain the 32 KiB limit.
+
+Scheduler verifies the configured guild and notes channel, creates its own announcement from the session number, title and date with mentions disabled, and commits a per-slot publication intent containing the document names and SHA-256 digests before sending. The POST and GET return `{status, messageId, attachments: [{filename, sha256}]}`; `messageId` is an empty string until known. `verified` means Discord message and attachment bytes were read back and checked, `sending` means an intent is in flight, and `uncertain` means delivery could not be confirmed. A crashed sender becomes uncertain after two minutes. The same documents in any order return the existing receipt, including on a later current processing retry; changed documents are rejected (409). Never treat `sending` or `uncertain` as success or blindly repost: poll GET while the attempt is processing, and have a superadmin investigate uncertain delivery. No automatic resend or manual reset API exists. Channel lookup failures before creating an intent return 502 and can be retried safely. Stale attempts, disabled delivery, unended or otherwise ineligible sessions are rejected.
+
+Report progress with `PUT .../processing/progress` and JSON `{attempt, sequence, stage, state}`. Stage is one of `intake`, `writing`, `review`, `publication`, `delivery`, `cleanup`; state is one of `running`, `waiting`, `attention`, `interrupted`. Use an increasing sequence for each attempt; progress resets on a new attempt and is visible only in superadmin Processing. Progress does not replace the existing result endpoint.
 
 ## Tests
 

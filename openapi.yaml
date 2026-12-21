@@ -159,6 +159,68 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Processing'}
         default: {$ref: '#/components/responses/Error'}
+  /campaigns/{id}/sessions/{slot}/processing/progress:
+    parameters: [{$ref: '#/components/parameters/Campaign'}, {$ref: '#/components/parameters/Slot'}]
+    put:
+      operationId: reportProcessingProgress
+      x-required-scope: processing:write
+      summary: Report the last stage and state of a current processing attempt
+      description: Sequence must increase strictly within the attempt (otherwise 409). Visible only to superadmins; reset on a new attempt.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Progress'}
+      responses:
+        '200':
+          description: Accepted progress
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Progress'}
+        default: {$ref: '#/components/responses/Error'}
+  /campaigns/{id}/sessions/{slot}/notes:
+    parameters: [{$ref: '#/components/parameters/Campaign'}, {$ref: '#/components/parameters/Slot'}]
+    post:
+      operationId: publishSessionNotes
+      x-required-scope: notes:write
+      summary: Publish player PDFs once per slot using Scheduler's Discord bot
+      description: Requires active full processing, notes delivery enabled, ended numbered session, and exact current processing attempt. Routing and announcement are generated server-side. Identical documents replay the existing receipt; changed documents return 409. Uncertain delivery is never automatically reposted.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attempt, files]
+              properties:
+                attempt: {type: integer, minimum: 1, maximum: 2147483647}
+                files:
+                  type: array
+                  minItems: 1
+                  maxItems: 5
+                  description: Repeated files field. PDFs must start with %PDF-, have unique safe filenames ending in .pdf, and total at most 8 MiB. No uploaded files are persisted.
+                  items: {type: string, format: binary}
+            encoding:
+              files: {contentType: application/pdf}
+      responses:
+        '200': {$ref: '#/components/responses/NotesReceipt'}
+        '502': {description: Could not verify configured Discord channel before publication; no send attempted}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      operationId: readSessionNotesReceipt
+      x-required-scope: notes:write
+      summary: Read durable notes receipt for the current processing attempt
+      description: Same eligibility checks as POST. A later current retry can read an existing per-slot receipt without reposting.
+      parameters:
+        - name: attempt
+          in: query
+          required: true
+          schema: {type: integer, minimum: 1, maximum: 2147483647}
+      responses:
+        '200': {$ref: '#/components/responses/NotesReceipt'}
+        '404': {description: Session or receipt absent}
+        default: {$ref: '#/components/responses/Error'}
   /processing/retries/claim:
     post:
       operationId: claimRetry
@@ -208,6 +270,11 @@ components:
     Campaign: {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/Uuid'}}
     Slot: {name: slot, in: path, required: true, schema: {$ref: '#/components/schemas/Uuid'}}
   responses:
+    NotesReceipt:
+      description: Durable publication intent or verified delivery (uncertain and sending are not success confirmations)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/NotesReceipt'}
     Error:
       description: '400 validation, 401 missing/revoked key, 403 missing scope, 404 unavailable resource, 409 conflict, 413 payload too large, 429 rate limit, or 500 server error'
       content:
@@ -219,6 +286,31 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Processing'}
   schemas:
+    Progress:
+      type: object
+      additionalProperties: false
+      required: [attempt, sequence, stage, state]
+      properties:
+        attempt: {type: integer, minimum: 1, maximum: 2147483647}
+        sequence: {type: integer, minimum: 1, maximum: 2147483647}
+        stage: {type: string, enum: [intake, writing, review, publication, delivery, cleanup]}
+        state: {type: string, enum: [running, waiting, attention, interrupted]}
+    NotesReceipt:
+      type: object
+      required: [status, messageId, attachments]
+      properties:
+        status: {type: string, enum: [verified, uncertain, sending]}
+        messageId: {type: string, description: Discord message ID or empty string if unknown}
+        attachments:
+          type: array
+          minItems: 1
+          maxItems: 5
+          items:
+            type: object
+            required: [filename, sha256]
+            properties:
+              filename: {type: string}
+              sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
     Uuid: {type: string, format: uuid}
     Instant: {type: string, format: date-time, pattern: 'Z$', description: UTC ISO 8601}
     NullableInstant:

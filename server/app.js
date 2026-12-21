@@ -8,6 +8,7 @@ import { HttpError, parse, zone } from './input.js';
 import { z } from 'zod';
 import { mountInteractions } from './interactions.js';
 import { discordUiRoutes } from './discord-ui.js';
+import { notesRoutes } from './notes.js';
 
 export function makeApp(db, config, { staticDir = 'dist' } = {}) {
   const app = express();
@@ -46,6 +47,7 @@ export function makeApp(db, config, { staticDir = 'dist' } = {}) {
   app.get('/auth/callback', login.callback);
   const v1 = express.Router();
   workflowRoutes(v1, db);
+  notesRoutes(v1, db, config);
   app.use('/api/v1', v1);
   const ui = express.Router();
   ui.use(login.user);

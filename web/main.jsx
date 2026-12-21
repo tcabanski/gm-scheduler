@@ -92,7 +92,7 @@ function Dashboard({ api, me }) {
     </>
   );
 }
-const scopes = ['schedule:read', 'workflow:read', 'processing:write', 'content:write'];
+const scopes = ['schedule:read', 'workflow:read', 'processing:write', 'content:write', 'notes:write'];
 function Keys({ api, me }) {
   const [version, set] = useState(0);
   const [fresh, reveal] = useState(null);
@@ -256,6 +256,10 @@ function Processing({ api, me }) {
                       <div>
                         <dt>Attempts</dt>
                         <dd>{row.attempts}</dd>
+                      </div>
+                      <div>
+                        <dt>Last reported progress</dt>
+                        <dd>{row.progressStage && row.progressState ? `${row.progressStage} · ${row.progressState}` : 'Not reported'}</dd>
                       </div>
                       <div>
                         <dt>Updated</dt>

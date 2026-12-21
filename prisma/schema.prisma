@@ -131,10 +131,31 @@ model Slot {
   processUpdatedAt DateTime?     @db.Timestamptz(3)
   retryRequestedAt DateTime?     @db.Timestamptz(3)
   retryClaimedAt   DateTime?     @db.Timestamptz(3)
+  progressSequence Int?
+  progressStage    String?
+  progressState    String?
+  notesPublication NotesPublication?
 
   @@unique([campaignId, number])
   @@unique([campaignId, date])
   @@index([campaignId, startsAt])
+}
+
+enum NotesStatus {
+  sending
+  verified
+  uncertain
+}
+
+model NotesPublication {
+  slotId      String      @id
+  slot        Slot        @relation(fields: [slotId], references: [id])
+  guildId     String
+  channelId   String
+  status      NotesStatus @default(sending)
+  messageId   String      @default("")
+  attachments Json
+  startedAt   DateTime    @default(now()) @db.Timestamptz(3)
 }
 
 model Audit {
