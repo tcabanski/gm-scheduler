@@ -234,8 +234,8 @@ async function compactUpdate(db, slot, p, sourceKey, redact = false) {
 async function fanout(db, j, now) {
   const p = j.payload;
   const slot = await currentSlot(db, p);
-  if (!slot || slot.campaign.gmId !== p.gmId || !sameRoute(p, routeOf(slot.campaign)) || +now - p.eventAt > 2 * hour ||
-    (!decision(p) && +slot.startsAt <= +now)) return;
+  if (!slot || slot.campaign.gmId !== p.gmId || !sameRoute(p, routeOf(slot.campaign)) ||
+    (p.action !== 'edit' && (+now - p.eventAt > 2 * hour || (!decision(p) && +slot.startsAt <= +now)))) return;
   const jobs = [];
   const { firstAttemptAt: _firstAttemptAt, ambiguous: _ambiguous, ...event } = p;
   const add = (suffix, kind, payload) => jobs.push(job(`${j.key}:${suffix}`, kind, now, { ...event, startsAt: +slot.startsAt, ...payload }));
@@ -260,10 +260,11 @@ async function fanout(db, j, now) {
   if (jobs.length) await db.discordJob.createMany({ data: jobs, skipDuplicates: true });
 }
 
-async function eventSlot(db, p, now) {
+async function eventSlot(db, p, now, editPatch = false) {
   const slot = await currentSlot(db, p);
-  if (!slot || +slot.startsAt !== p.startsAt || slot.campaign.gmId !== p.gmId || +now - p.eventAt > 2 * hour ||
-    (!decision(p) && +slot.startsAt <= +now)) return null;
+  // Only edits to tracked messages bypass event expiry; sends keep their existing limits.
+  if (!slot || +slot.startsAt !== p.startsAt || slot.campaign.gmId !== p.gmId ||
+    (!(editPatch && p.action === 'edit') && (+now - p.eventAt > 2 * hour || (!decision(p) && +slot.startsAt <= +now)))) return null;
   return slot;
 }
 
@@ -315,14 +316,14 @@ async function gmDM(db, config, j, now) {
 
 async function refresh(db, config, j, now) {
   const p = j.payload;
-  const slot = await eventSlot(db, p, now);
+  const slot = await eventSlot(db, p, now, true);
   if (!slot || !await validRoute(db, p, slot.campaign)) return;
   const previous = await db.discordJob.findUnique({ where: { id: p.reminderId } });
   if (!previous || previous.kind !== 'reminder' || !sameRoute(previous.payload, p) ||
       ['slotId', 'campaignId', 'scope', 'startsAt', 'offset', 'campaignChannelId'].some(key => previous.payload[key] !== p[key])) return;
   if (!previous.sentAt) throw new DiscordError(503); // initial send may be in flight
   if (!id(previous.messageId) || !await verified(config, p)) return;
-  const latest = await eventSlot(db, p, now);
+  const latest = await eventSlot(db, p, now, true);
   if (!latest || !await validRoute(db, p, latest.campaign)) return;
   await discord(config, `/channels/${p.channelId}/messages/${previous.messageId}`, 'PATCH', await reminderBody(db, latest, p));
   return previous.messageId;
@@ -330,7 +331,7 @@ async function refresh(db, config, j, now) {
 
 async function redact(db, config, j, now) {
   const p = j.payload;
-  const slot = await eventSlot(db, p, now);
+  const slot = await eventSlot(db, p, now, true);
   if (!slot || !await validRoute(db, p, slot.campaign)) return;
   const previous = await db.discordJob.findUnique({ where: { key: `${p.sourceKey}:campaign` } });
   if (!previous) throw new DiscordError(503); // source fanout may not have run yet
@@ -340,7 +341,7 @@ async function redact(db, config, j, now) {
       ['slotId', 'campaignId', 'castId', 'gmId', 'startsAt'].some(key => target[key] !== p[key])) return;
   if (!previous.sentAt) throw new DiscordError(503);
   if (!id(previous.messageId) || !await verified(config, p)) return;
-  const latest = await eventSlot(db, p, now);
+  const latest = await eventSlot(db, p, now, true);
   if (!latest || !await validRoute(db, p, latest.campaign)) return;
   const body = await compactUpdate(db, latest, target, p.sourceKey, true);
   if (!body) return;

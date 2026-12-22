@@ -5,7 +5,7 @@ import { fixture } from './support/db.js';
 
 const weekday = date => new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' }).format(new Date(date));
 const player = () => ({ discordName: 'player.fixture', characterName: 'Rook', companions: [{ type: 'Familiar', name: 'Pip' }] });
-const folder = '5 Friday - Blood Lords';
+const folder = '5 Friday - The Silver Lantern';
 const titlePrefix = 'Act I:';
 const fullSettings = ({ admin, other }) => ({
   mode: 'full', obsidianFolder: folder, titlePrefix, updateNextTitle: true, updateNextTeaser: true,

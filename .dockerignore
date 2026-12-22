@@ -8,6 +8,9 @@
 !server/**
 !prisma/
 !prisma/**
+!public/
+!public/THIRD_PARTY_NOTICES.md
+!LICENSE
 
 **/.env*
 **/.git

@@ -2,6 +2,12 @@
 
 A dark, responsive campaign scheduler for Discord-authenticated players, GMs and superadmins. One Node/Express app serves the Vite build and both APIs; PostgreSQL stores schedules, attendance, sessions, audit events, API-key hashes and Discord delivery state.
 
+## License
+
+Copyright © 2026 Tom Cabanski. GM Scheduler is free software under the [GNU General Public License, version 3 or (at your option) any later version](LICENSE). Third-party dependencies retain their own licenses. See [Third-party notices](public/THIRD_PARTY_NOTICES.md).
+
+See [Contributing](CONTRIBUTING.md) for development and [Security](SECURITY.md) for private vulnerability reporting.
+
 ## Quick start with Docker Compose
 
 Use Docker Compose v2 or later. The [container guide](docs/containers.md) covers the network, persistent volume and upgrade behavior. The images use Node.js **26.15.0 LTS** and PostgreSQL **18.7**.
@@ -39,7 +45,7 @@ Open `APP_ORIGIN`. For Vite hot reload, set that origin to `http://127.0.0.1:517
 
 As a superadmin, open **Create a campaign** on the dashboard and use **Create campaign** to save campaign details, scheduling, and any integrations together. New campaigns default to **Setup** (not published), or you can choose **Active** to publish immediately. Assign the GM by Discord ID even if they have not signed in. In the campaign's **Cast** tab, use **Add player** or edit an existing player and enter their **Discord user ID (optional)** to link their account for attendance. The first roster entry is always the current GM; retired players and prior GMs remain visible.
 
-**Configure** has collapsible settings sections and one **Save campaign** button. Select **Change recurrence** only when you want to revise the schedule; ordinary saves leave recurrence rules alone. The separate **Activate campaign**, **Pause campaign**, **Resume campaign**, and **Archive campaign…** actions require confirmation and do not save unsaved settings. Activation and resumption publish the schedule; pausing unpublishes it and stops new processing. Archiving is permanent. You can schedule without any integrations. Full processing requires the exact, unique Obsidian folder name under `RPG/Campaigns`, such as `5 Friday - Blood Lords` (not the full path).
+**Configure** has collapsible settings sections and one **Save campaign** button. Select **Change recurrence** only when you want to revise the schedule; ordinary saves leave recurrence rules alone. The separate **Activate campaign**, **Pause campaign**, **Resume campaign**, and **Archive campaign…** actions require confirmation and do not save unsaved settings. Activation and resumption publish the schedule; pausing unpublishes it and stops new processing. Archiving is permanent. You can schedule without any integrations. Full processing requires the exact, unique Obsidian folder name under `RPG/Campaigns`, such as `5 Friday - The Silver Lantern` (not the full path).
 
 Within a campaign, nonretired cast members (including the GM) must have distinct Discord usernames and distinct character names, ignoring case and surrounding whitespace. `GM` is reserved for the current GM. Retirement releases both names. GM and player access use linked Discord account IDs, never names. If a Discord sign-in username collides with another current cast member, sign-in succeeds and that campaign keeps the previous roster username.
 
@@ -132,6 +138,6 @@ For a focused check use e.g. `node --test --test-name-pattern="concurrent skip" 
 
 ## V1 limits
 
-- No recording, transcription, summaries, calendar sync, Foundry calls, or file/notes delivery. Discord scheduling posts and DMs are optional and separate from external content-processing integrations.
+- No recording, transcription, summary generation, calendar sync or direct Foundry calls. Optional Discord scheduling, attendance and approved player PDF delivery are supported; GM Chronicler is a separate companion and is not required for scheduling.
 - An external content-processing worker crash after claiming can leave an attempt in `processing`; it needs a matching failure result before a superadmin can request another retry. No lease expiry or autonomous retry for those attempts (Discord delivery has its own retry queue).
 - Rate limits are in process. Use one app instance for a shared limit, or put a shared limit at the trusted proxy. Local admin changes require a restart. Public schedule reads are scoped bearer reads, not anonymous.

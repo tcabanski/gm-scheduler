@@ -252,7 +252,7 @@ export function CampaignForm({ campaign, save, api, bot }) {
           aria-describedby="obsidian-help"
         />
         <p id="obsidian-help" className="quiet">
-          Enter the exact folder name under RPG/Campaigns, for example <strong>5 Friday - Blood Lords</strong>.
+          Enter the exact folder name under RPG/Campaigns, for example <strong>5 Friday - The Silver Lantern</strong>.
           Required for full processing.
         </p>
       </Section>

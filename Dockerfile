@@ -20,7 +20,7 @@ RUN --mount=type=cache,target=/var/cache/gm-scheduler,id=gm-scheduler-build-coun
 
 FROM base AS runtime
 ENV NODE_ENV=production PORT=3000
-COPY --from=build /app/package.json ./
+COPY --from=build /app/package.json /app/LICENSE ./
 COPY --from=build /app/node_modules ./node_modules/
 COPY --from=migrate /app/node_modules/.prisma/ ./node_modules/.prisma/
 COPY --from=build /app/server/ ./server/

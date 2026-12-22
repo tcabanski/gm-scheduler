@@ -185,6 +185,51 @@ test('unshare redacts only the tracked current out post and reminders, no DM or 
   assert.ok(patches.some(p => p.body.content.includes('24-hour reminder')));
 });
 
+for (const delay of ['fanout', 'patch']) test(`unshare survives delayed ${delay} after session start`, async t => {
+  const { db, cast, slot, posts, event, poll, absence, tick } = await scheduled(t);
+  await absence(cast[1], 'SHARED DELAYED');
+  await poll(); // existing campaign reminder contains the shared reason
+  const out = await event('out');
+  await poll(tick);
+  await poll(new Date(+tick + 10000));
+  const announcement = await db.discordJob.findUnique({ where: { key: `${out.key}:campaign` } });
+  const reminder = await db.discordJob.findFirst({ where: { kind: 'reminder', payload: { path: ['scope'], equals: 'campaign' } } });
+  assert.ok([announcement.messageId, reminder.messageId].every(Boolean));
+  for (const tracked of [announcement, reminder]) {
+    assert.ok(posts.some(p => p.method === 'POST' && p.body.content.includes('SHARED DELAYED') &&
+      p.channel === campaignChannel && posts.indexOf(p) + 1 === Number(BigInt(tracked.messageId) - 800000000000000000n)));
+  }
+  await db.absence.update({ where: { slotId_castId: { slotId: slot.id, castId: cast[1].id } }, data: { private: true } });
+  const editAt = new Date(+slot.startsAt - 1000);
+  await event('edit', cast[1], editAt);
+  const before = posts.length;
+  if (delay === 'patch') await poll(editAt); // fanout before the start, patches delayed
+  const late = new Date(+slot.startsAt + 3 * hour);
+  await poll(late);
+  await poll(new Date(+late + 10000));
+  const patches = posts.slice(before);
+  assert.equal(patches.length, 2);
+  assert.deepEqual(new Set(patches.map(p => p.message)), new Set([announcement.messageId, reminder.messageId]));
+  assert.ok(patches.every(p => p.method === 'PATCH' && p.channel === campaignChannel && !p.body.content.includes('SHARED DELAYED')));
+});
+
+test('delayed unshare does not patch a former campaign route', async t => {
+  const { db, c, cast, slot, posts, event, poll, absence, tick } = await scheduled(t);
+  await absence(cast[1], 'FORMER ROUTE REASON');
+  await poll();
+  await event('out');
+  await poll(tick);
+  await poll(new Date(+tick + 10000));
+  await db.absence.update({ where: { slotId_castId: { slotId: slot.id, castId: cast[1].id } }, data: { private: true } });
+  const editAt = new Date(+slot.startsAt - 1000);
+  await event('edit', cast[1], editAt);
+  await poll(editAt); // queue patches while the old route is still valid
+  await db.campaign.update({ where: { id: c.id }, data: { settings: { guildId, schedulingChannelId: player2 } } });
+  const before = posts.length;
+  await poll(new Date(+slot.startsAt + 3 * hour));
+  assert.equal(posts.length, before);
+});
+
 test('queued edits redact before sending; opting in after event does not replay it', async t => {
   const { db, gm, cast, slot, posts, event, poll, absence, tick } = await scheduled(t);
   await poll();
