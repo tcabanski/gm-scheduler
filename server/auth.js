@@ -18,13 +18,38 @@ const cookie = (req, key) =>
     .find((v) => v.startsWith(`${key}=`))
     ?.slice(key.length + 1);
 const opaque = (value) => typeof value === 'string' && /^[\w-]{43}$/.test(value);
-const gmPrefix = 'gm.';
 const playerPrefix = 'player.';
+const actingPrefix = 'acting.';
 const linkedPlayer = (discordId) => ({ discordId, retired: false, isGm: false });
 const hasPlayer = async (db, actor) => Boolean(await db.castMember.findFirst({
   where: linkedPlayer(actor), select: { id: true },
 }));
 const sessionAge = 7 * 86400000;
+const gmCampaignSelect = {
+  gmId: true,
+  cast: {
+    where: { isGm: true, retired: false },
+    orderBy: { id: 'asc' },
+    select: { discordId: true, discordName: true },
+  },
+};
+const gmCampaign = (db, id) => db.campaign.findFirst({
+  where: { gmId: id },
+  orderBy: { id: 'asc' },
+  select: gmCampaignSelect,
+});
+const castName = (campaign, id) =>
+  campaign?.cast.find((row) => row.discordId === id)?.discordName ?? id;
+async function effectiveProfile(db, id) {
+  const [account, campaign] = await Promise.all([
+    db.account.findUnique({ where: { id }, select: { id: true, handle: true, timezone: true } }),
+    gmCampaign(db, id),
+  ]);
+  if (!campaign) return null;
+  return account ?? { id, handle: castName(campaign, id), timezone: 'UTC' };
+}
+const actingEvent = (tx, actor, actingAs, action) =>
+  tx.actingEvent.create({ data: { actor, actingAs, action } });
 const adminList = z
   .array(z.strictObject({ id: snowflake, handle: name(100) }))
   .min(1)
@@ -85,26 +110,74 @@ export function auth(db, config) {
   const opts = { httpOnly: true, secure: config.secure, sameSite: 'lax', path: '/' };
   const callback = () => `${config.origin}/auth/callback`;
   const sign = (value) => createHmac('sha256', config.secret).update(value).digest('base64url');
+  const empty = z.strictObject({});
+  const canActAs = (req) => req.admin && !req.playerOnly && !req.session.actingAs;
+  const invalidate = (session) => db.$transaction(async (tx) => {
+    const { count } = await tx.loginSession.deleteMany({ where: { hash: session.hash } });
+    if (count && session.actingAs) await actingEvent(tx, session.accountId, session.actingAs, 'invalidated');
+  });
+  const rotate = async (req, res, target, before) => {
+    const raw = target ? `${actingPrefix}${token()}` : token();
+    const csrf = token();
+    const expiresAt = req.session.expiresAt;
+    const actor = req.session.accountId;
+    const actingAs = target ?? req.session.actingAs;
+    await db.$transaction(async (tx) => {
+      if (before) await before(tx);
+      const { count } = await tx.loginSession.deleteMany({ where: { hash: req.session.hash } });
+      if (!count) throw new HttpError(401, 'Sign in with Discord');
+      await tx.loginSession.create({
+        data: {
+          hash: digest(raw),
+          accountId: actor,
+          csrf,
+          expiresAt,
+          chooseRole: false,
+          actingAs: target,
+        },
+      });
+      if (actingAs) await actingEvent(tx, actor, actingAs, target ? 'started' : 'stopped');
+    }, { timeout: 20000, isolationLevel: 'ReadCommitted' });
+    res.cookie(sessionKey, raw, { ...opts, maxAge: Math.max(0, expiresAt.getTime() - Date.now()) });
+    res.sendStatus(204);
+  };
   return {
     async user(req, res, next) {
       const raw = cookie(req, sessionKey);
       const normal = opaque(raw);
       const playerOnly = raw?.startsWith(playerPrefix) && opaque(raw.slice(playerPrefix.length));
-      const session =
-        (normal || playerOnly || (raw?.startsWith(gmPrefix) && opaque(raw.slice(gmPrefix.length)))) &&
+      const acting = raw?.startsWith(actingPrefix) && opaque(raw.slice(actingPrefix.length));
+      const session = (normal || playerOnly || acting) &&
         (await db.loginSession.findUnique({ where: { hash: digest(raw) }, include: { account: true } }));
-      if (!session || session.expiresAt <= new Date()) throw new HttpError(401, 'Sign in with Discord');
-      req.session = session;
-      req.actor = session.accountId;
-      req.admin = normal && config.admins.has(req.actor);
+      if (!session || Boolean(acting) !== Boolean(session.actingAs)) throw new HttpError(401, 'Sign in with Discord');
+      if (session.expiresAt <= new Date()) {
+        if (session.actingAs) await invalidate(session);
+        throw new HttpError(401, 'Sign in with Discord');
+      }
+      const actingAs = session.actingAs;
+      if (actingAs) {
+        const profile = config.admins.has(session.accountId) ? await effectiveProfile(db, actingAs) : null;
+        if (!profile) {
+          await invalidate(session);
+          throw new HttpError(401, 'Sign in with Discord');
+        }
+        req.session = { ...session, account: profile };
+        req.actor = actingAs;
+        req.admin = false;
+        req.playerOnly = false;
+      } else {
+        req.session = session;
+        req.actor = session.accountId;
+        req.admin = normal && config.admins.has(req.actor);
+      }
       if (
         !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
         (req.get('origin') !== config.origin || !equal(req.get('x-csrf-token'), session.csrf))
       )
         throw new HttpError(403, 'Invalid CSRF token or origin');
-      req.gmOnly = raw.startsWith(gmPrefix);
-      req.playerOnly = Boolean(playerOnly || (normal && !req.admin && await hasPlayer(db, req.actor) &&
-        !(await db.campaign.findFirst({ where: { gmId: req.actor }, select: { id: true } }))));
+      if (!actingAs)
+        req.playerOnly = Boolean(playerOnly || (normal && !req.admin && await hasPlayer(db, req.actor) &&
+          !(await db.campaign.findFirst({ where: { gmId: req.actor }, select: { id: true } }))));
       next();
     },
     start(req, res) {
@@ -112,7 +185,7 @@ export function auth(db, config) {
       const state = token();
       const payload = Buffer.from(
         JSON.stringify({
-          state, tz: tz.success ? tz.data : 'UTC', exp: Date.now() + 600000, gm: req.query.mode === 'gm',
+          state, tz: tz.success ? tz.data : 'UTC', exp: Date.now() + 600000,
           player: req.query.mode === 'player',
         }),
       ).toString('base64url');
@@ -131,14 +204,17 @@ export function auth(db, config) {
       res.clearCookie(oauthKey, opts);
       if (!payload || !equal(signature, sign(payload)))
         throw new HttpError(400, 'Invalid OAuth state; sign in again');
-      const { state, tz, exp, gm: gmOnly, player: playerOnly } = JSON.parse(Buffer.from(payload, 'base64url').toString());
+      const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
       if (
-        Date.now() > exp ||
-        !equal(req.query.state, state) ||
+        data.gm === true ||
+        Date.now() > data.exp ||
+        !equal(req.query.state, data.state) ||
         typeof req.query.code !== 'string' ||
         req.query.code.length > 512
       )
         throw new HttpError(400, 'Invalid or expired OAuth response; sign in again');
+      const { tz } = data;
+      const playerOnly = data.player === true;
       let profile;
       try {
         const response = await fetch('https://discord.com/api/v10/oauth2/token', {
@@ -168,14 +244,15 @@ export function auth(db, config) {
       const { id, username: handle } = profile;
       const admin = config.admins.has(id);
       const existing = cookie(req, sessionKey);
+      const existingHash = existing ? digest(existing) : '';
       const raw = await db.$transaction(async (tx) => {
         // Use the same campaign locks as roster writes, in ID order before reading the cast.
         const campaigns = await tx.$queryRaw`SELECT id, "gmId" FROM "Campaign" WHERE "gmId" = ${id} OR id IN (SELECT "campaignId" FROM "CastMember" WHERE "discordId" = ${id} AND NOT retired AND NOT "isGm") ORDER BY id FOR UPDATE`;
         const gmCampaigns = campaigns.filter((c) => c.gmId === id);
         const player = await hasPlayer(tx, id);
-        if (!admin && !(playerOnly ? player : gmOnly ? gmCampaigns.length : gmCampaigns.length || player))
+        if (!admin && !(playerOnly ? player : gmCampaigns.length || player))
           throw new HttpError(403, 'No campaign assignment');
-        const prefixed = playerOnly || (!admin && !gmCampaigns.length) ? playerPrefix : gmOnly && admin ? gmPrefix : '';
+        const prefixed = playerOnly || (!admin && !gmCampaigns.length) ? playerPrefix : '';
         const raw = prefixed + token();
         await tx.account.upsert({ where: { id }, create: { id, handle, timezone: tz }, update: { handle } });
         for (const { id: campaignId } of playerOnly ? [] : gmCampaigns) {
@@ -189,17 +266,25 @@ export function auth(db, config) {
             data: { discordName: handle, ...(gm.realName === gm.discordName ? { realName: handle } : {}) },
           });
         }
-        await tx.loginSession.deleteMany({
-          where: {
-            OR: [{ expiresAt: { lte: new Date() } }, ...(existing ? [{ hash: digest(existing) }] : [])],
-          },
-        });
+        const now = new Date();
+        const removed = await tx.$queryRaw`
+          DELETE FROM "LoginSession"
+          WHERE "expiresAt" <= ${now} OR "hash" = ${existingHash}
+          RETURNING "hash", "accountId", "actingAs"
+        `;
+        const events = removed.flatMap((row) => row.actingAs ? [{
+          actor: row.accountId,
+          actingAs: row.actingAs,
+          action: row.hash === existingHash ? 'replaced' : 'invalidated',
+        }] : []);
+        if (events.length) await tx.actingEvent.createMany({ data: events });
         await tx.loginSession.create({
           data: {
             hash: digest(raw),
             accountId: id,
             csrf: token(),
             expiresAt: new Date(Date.now() + sessionAge),
+            chooseRole: admin && !playerOnly,
           },
         });
         return raw;
@@ -208,8 +293,54 @@ export function auth(db, config) {
       res.redirect('/');
     },
     async logout(req, res) {
-      await db.loginSession.deleteMany({ where: { hash: req.session.hash } });
+      await db.$transaction(async (tx) => {
+        const { count } = await tx.loginSession.deleteMany({ where: { hash: req.session.hash } });
+        if (count && req.session.actingAs)
+          await actingEvent(tx, req.session.accountId, req.session.actingAs, 'logout');
+      });
       res.clearCookie(sessionKey, opts).sendStatus(204);
+    },
+    async actAsList(req, res) {
+      if (!canActAs(req)) throw new HttpError(403, 'Superadmin access required');
+      const campaigns = await db.campaign.findMany({
+        orderBy: { id: 'asc' },
+        select: gmCampaignSelect,
+      });
+      const counts = new Map();
+      const handles = new Map();
+      for (const c of campaigns) {
+        counts.set(c.gmId, (counts.get(c.gmId) ?? 0) + 1);
+        if (!handles.has(c.gmId)) handles.set(c.gmId, castName(c, c.gmId));
+      }
+      const accounts = await db.account.findMany({
+        where: { id: { in: [...counts.keys()] } },
+        select: { id: true, handle: true },
+      });
+      const accountHandles = new Map(accounts.map((a) => [a.id, a.handle]));
+      res.json(
+        [...counts]
+          .map(([id, count]) => ({ id, handle: accountHandles.get(id) || handles.get(id) || id, count }))
+          .sort((a, b) => a.handle.localeCompare(b.handle) || a.id.localeCompare(b.id)),
+      );
+    },
+    async actAsStart(req, res) {
+      if (!canActAs(req)) throw new HttpError(403, 'Superadmin access required');
+      const { gmId } = parse(z.strictObject({ gmId: snowflake }), req.body);
+      await rotate(req, res, gmId, async (tx) => {
+        if (!(await tx.campaign.findFirst({ where: { gmId }, select: { id: true } })))
+          throw new HttpError(404, 'GM assignment not found');
+      });
+    },
+    async actAsStop(req, res) {
+      if (!req.session.actingAs) throw new HttpError(403, 'Not acting as a GM');
+      parse(empty, req.body);
+      await rotate(req, res, null);
+    },
+    async actAsContinue(req, res) {
+      if (!canActAs(req)) throw new HttpError(403, 'Superadmin access required');
+      parse(empty, req.body);
+      await db.loginSession.updateMany({ where: { hash: req.session.hash }, data: { chooseRole: false } });
+      res.sendStatus(204);
     },
   };
 }

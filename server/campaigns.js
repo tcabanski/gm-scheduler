@@ -7,8 +7,8 @@ import { assertSkippable, horizon, localDate, locked, numbering, occurrences, re
 export const fail = (status, message) => {
   throw new v.HttpError(status, message);
 };
-export const audit = (tx, campaign, actor, action, detail = {}) =>
-  tx.audit.create({ data: { campaignId: campaign.id, actor, action, detail } });
+export const audit = (tx, campaign, actor, action, detail = {}, actingAs = null) =>
+  tx.audit.create({ data: { campaignId: campaign.id, actor, action, detail, actingAs } });
 export const adminOnly = (req, res, next) => {
   if (!req.admin) fail(403, 'Superadmin access required');
   next();
@@ -314,15 +314,15 @@ async function restorePreview(tx, c, now, slot, slots) {
   return { ...preview, revision };
 }
 
-async function applySkip(tx, c, now, slot, actor, skipped) {
+async function applySkip(tx, c, now, slot, actor, skipped, auditActor = actor, actingAs = null) {
   if (slot.skipped === skipped) return false;
   await tx.slot.update({ where: { id: slot.id }, data: { skipped } });
   await renumber(tx, c, now, slot.id);
-  await audit(tx, c, actor, skipped ? 'slot.skipped' : 'slot.restored', {
+  await audit(tx, c, auditActor, skipped ? 'slot.skipped' : 'slot.restored', {
     id: slot.id,
     date: slot.date,
     number: slot.number,
-  });
+  }, actingAs);
   await queueAttendance(tx, c, slot, actor, skipped ? 'skip' : 'restore');
   return true;
 }
@@ -557,7 +557,7 @@ export function campaignRoutes(router, db) {
     const row = await tx.castMember.create({
       data: { ...data, realName: data.realName || data.discordName, campaignId: c.id },
     });
-    await audit(tx, c, req.actor, 'cast.added', { id: row.id, name: row.discordName });
+    await audit(tx, c, req.session.accountId, 'cast.added', { id: row.id, name: row.discordName }, req.session.actingAs);
     return row;
   });
   route('patch', '/cast/:member', async (req, tx, c, now) => {
@@ -588,11 +588,11 @@ export function campaignRoutes(router, db) {
       }
     }
     const row = await tx.castMember.update({ where: { id: member.id }, data });
-    await audit(tx, c, req.actor, 'cast.updated', {
+    await audit(tx, c, req.session.accountId, 'cast.updated', {
       id: row.id,
       name: row.discordName,
       retired: row.retired,
-    });
+    }, req.session.actingAs);
     return row;
   });
   route('get', '/slots', async (req, tx, c, now) => {
@@ -659,12 +659,12 @@ export function campaignRoutes(router, db) {
       ? await tx.slot.update({ where: { id: existing.id }, data })
       : await tx.slot.create({ data: { ...data, campaignId: c.id } });
     await renumber(tx, c, now);
-    await audit(tx, c, req.actor, 'slot.added', {
+    await audit(tx, c, req.session.accountId, 'slot.added', {
       id: row.id,
       date,
       startsAt: startsAt.toISOString(),
       duration,
-    });
+    }, req.session.actingAs);
     return { id: row.id };
   });
   route('patch', '/slots/:slot', async (req, tx, c, now) => {
@@ -695,13 +695,13 @@ export function campaignRoutes(router, db) {
       },
     });
     await renumber(tx, c, now);
-    await audit(tx, c, req.actor, 'slot.updated', {
+    await audit(tx, c, req.session.accountId, 'slot.updated', {
       id: slot.id,
       ...(patch.duration ? { previousDuration: slot.duration, duration: patch.duration } : {}),
       ...(patch.startsAt
         ? { previousStartsAt: slot.startsAt.toISOString(), startsAt: patch.startsAt.toISOString() }
         : {}),
-    });
+    }, req.session.actingAs);
     return { ok: true };
   });
   route('get', '/slots/:slot/restore-preview', async (req, tx, c, now) => {
@@ -728,7 +728,7 @@ export function campaignRoutes(router, db) {
     ) {
       fail(409, 'The schedule or session details changed.');
     }
-    await applySkip(tx, c, now, slot, req.actor, skipped);
+    await applySkip(tx, c, now, slot, req.actor, skipped, req.session.accountId, req.session.actingAs);
     return { ok: true };
   });
   route('patch', '/content/:number', async (req, tx, c) => {
@@ -750,11 +750,11 @@ export function campaignRoutes(router, db) {
         teaserManual: data.teaser === undefined ? undefined : true,
       },
     });
-    await audit(tx, c, req.actor, 'content.edited', {
+    await audit(tx, c, req.session.accountId, 'content.edited', {
       number,
       before: Object.fromEntries(Object.keys(data).map((key) => [key, row[key]])),
       after: data,
-    });
+    }, req.session.actingAs);
     return { ok: true };
   });
   route('get', '/audit', async (req, tx, c) => {

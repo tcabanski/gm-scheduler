@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Badge,
@@ -18,6 +18,19 @@ import { Campaign } from './campaign.jsx';
 import { Calendar, calendarContext } from './calendar.jsx';
 import { Attendance, DiscordSettings, Notifications } from './discord.jsx';
 import './style.css';
+
+const sessionChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('gm-scheduler-session') : null;
+function notifySessionChange() {
+  sessionChannel?.postMessage({ type: 'session-changed' });
+}
+if (sessionChannel) {
+  sessionChannel.onmessage = (event) => {
+    if (event.data?.type === 'session-changed') location.reload();
+  };
+}
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) location.reload();
+});
 
 function ReadState({ state, retry, children }) {
   return <>
@@ -312,16 +325,167 @@ function Processing({ api, me }) {
     </>
   );
 }
+function RoleChoice({ api, variant = 'entry', headingId, onSuperadmin, onClose, onBusy }) {
+  const [attempt, retry] = useState(0);
+  const state = useLoad(() => api('/act-as'), [attempt]);
+  const [selected, setSelected] = useState('');
+  const autoId = useId();
+  const titleId = headingId ?? autoId;
+  const rows = state.value ?? [];
+  const handleCounts = new Map();
+  for (const row of rows) {
+    const key = row.handle.toLocaleLowerCase();
+    handleCounts.set(key, (handleCounts.get(key) ?? 0) + 1);
+  }
+  const chosen = rows.find((row) => row.id === selected);
+  async function continueSuperadmin() {
+    await api('/act-as/continue', 'POST', {});
+    notifySessionChange();
+    onSuperadmin();
+  }
+  async function continueGm() {
+    await api('/act-as', 'POST', { gmId: selected });
+    notifySessionChange();
+    location.replace('/');
+  }
+  async function signOut() {
+    await api('/logout', 'POST');
+    notifySessionChange();
+    location.replace('/');
+  }
+  return (
+    <Task success="" onBusy={onBusy} errorAction={<button type="button" onClick={() => location.reload()}>Refresh</button>}>
+      {(run, busy) => (
+        <>
+          {variant === 'entry' && (
+            <div className="actions role-choice-actions">
+              <button className="primary" disabled={busy} onClick={() => run(continueSuperadmin)}>
+                Continue as Superadmin
+              </button>
+            </div>
+          )}
+          <section className="role-acting" aria-labelledby={titleId} aria-busy={busy}>
+            <h2 id={titleId}>Act as GM</h2>
+            {state.loading && <p role="status">Loading GM assignments…</p>}
+            {state.error && (
+              <div className="role-choice-error">
+                <p role="alert" className="error">{state.error.message}</p>
+                <div className="actions">
+                  <button type="button" disabled={busy} onClick={() => retry((value) => value + 1)}>Try again</button>
+                  {state.error.status === 401 && (
+                    <button type="button" disabled={busy} onClick={() => location.reload()}>Refresh</button>
+                  )}
+                </div>
+              </div>
+            )}
+            {state.value && !rows.length && (
+              <p role="status" className="quiet">No assigned GMs.</p>
+            )}
+            <Field label="Choose a GM">
+              <select
+                value={selected}
+                onChange={(event) => setSelected(event.target.value)}
+                disabled={busy || state.loading || Boolean(state.error) || !rows.length}
+              >
+                <option value="">Choose a GM</option>
+                {rows.map((row) => {
+                  const duplicate = handleCounts.get(row.handle.toLocaleLowerCase()) > 1;
+                  const campaigns = row.count === 1 ? 'campaign' : 'campaigns';
+                  return (
+                    <option key={row.id} value={row.id}>
+                      {row.handle} · {row.count} {campaigns}{duplicate ? ` · ID ${row.id}` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </Field>
+            {chosen ? (
+              <p className="quiet role-warning role-confirm" role="status">
+                Selected: {chosen.handle} · Discord ID {chosen.id} · {chosen.count} {chosen.count === 1 ? 'campaign' : 'campaigns'} · Changes are live for the selected GM, including notifications.
+              </p>
+            ) : (
+              <p className="quiet role-warning">
+                Changes are live for the selected GM, including notifications.
+              </p>
+            )}
+            <div className="actions role-choice-actions">
+              <button disabled={!chosen || busy} onClick={() => run(continueGm)}>
+                Continue as GM
+              </button>
+            </div>
+          </section>
+          <div className="actions role-choice-actions">
+            {variant === 'entry'
+              ? <button disabled={busy} onClick={() => run(signOut)}>Sign out</button>
+              : <button type="button" disabled={busy} onClick={onClose}>Cancel</button>}
+          </div>
+        </>
+      )}
+    </Task>
+  );
+}
+function ActAsDialog({ api, close }) {
+  const dialog = useRef(null);
+  const title = useId();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="restore-dialog panel role-dialog role-choice"
+      aria-labelledby={title}
+      onClose={close}
+      onCancel={(event) => { if (busy) event.preventDefault(); }}
+    >
+      <RoleChoice api={api} variant="dialog" headingId={title} onClose={() => dialog.current?.close()} onBusy={setBusy} />
+    </dialog>
+  );
+}
 function SignedIn({ initial }) {
   const [me, set] = useState(initial);
   const [profileOpened, openProfile] = useState(false);
+  const [actingOpen, openActing] = useState(false);
   const api = (path, method, data) => request(path, method, data, me.csrf);
   const route = location.pathname;
   const id = /^\/campaigns\/([^/]+)$/.exec(route)?.[1];
   const origin = id ? calendarContext(location.search) : {};
   const calendarQuery = new URLSearchParams(origin);
+  if (me.admin && me.chooseRole) {
+    return (
+      <main id="main" className="entry">
+        <div className="hero role-choice">
+          <div className="crest" aria-hidden="true">◈</div>
+          <p className="eyebrow">The Campaign Ledger</p>
+          <h1>Choose your role</h1>
+          <p className="quiet role-signed-in">Signed in as {me.handle}</p>
+          <RoleChoice api={api} variant="entry" onSuperadmin={() => set({ ...me, chooseRole: undefined })} />
+        </div>
+      </main>
+    );
+  }
   return (
     <>
+      {me.actingAs && (
+        <div className="acting-banner">
+          <div className="acting-banner-inner">
+            <p>Acting as GM: {me.handle} · Changes are live.</p>
+            <Task success="" errorAction={<button type="button" onClick={() => location.reload()}>Refresh</button>}>
+              {(run, busy) => (
+                <button
+                  disabled={busy}
+                  onClick={() => run(async () => {
+                    await api('/act-as/stop', 'POST', {});
+                    notifySessionChange();
+                    location.replace('/');
+                  })}
+                >
+                  Return to Superadmin
+                </button>
+              )}
+            </Task>
+          </div>
+        </div>
+      )}
       <header className="top">
         <div className="bar">
           <div className="identity">
@@ -363,6 +527,9 @@ function SignedIn({ initial }) {
                     defaultValue={me.timezone}
                   />
                 </Form>
+                {me.admin && !me.playerOnly && !me.actingAs && (
+                  <button type="button" onClick={() => openActing(true)}>Act as GM…</button>
+                )}
                 {!me.playerOnly && profileOpened && <Notifications api={api} />}
                 <Task>
                   {(run, busy) => (
@@ -371,7 +538,8 @@ function SignedIn({ initial }) {
                       onClick={() =>
                         run(async () => {
                           await api('/logout', 'POST');
-                          location.assign('/');
+                          notifySessionChange();
+                          location.replace('/');
                         })
                       }
                     >
@@ -410,6 +578,9 @@ function SignedIn({ initial }) {
       <footer>
         The Campaign Ledger <span>◈</span> All times in {me.timezone}
       </footer>
+      {actingOpen && me.admin && !me.playerOnly && !me.actingAs && (
+        <ActAsDialog api={api} close={() => openActing(false)} />
+      )}
     </>
   );
 }
@@ -440,7 +611,7 @@ const loginQuery = new URLSearchParams(location.search);
 if (/^\/auth\/login\/?$/i.test(location.pathname) && !loginQuery.has('tz')) {
   const query = new URLSearchParams({ tz: browserZone });
   const modes = loginQuery.getAll('mode');
-  if (modes.length === 1 && ['gm', 'player'].includes(modes[0])) query.set('mode', modes[0]);
+  if (modes.length === 1 && modes[0] === 'player') query.set('mode', 'player');
   location.replace(`/auth/login?${query}`);
 } else {
   createRoot(document.getElementById('root')).render(

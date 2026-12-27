@@ -36,11 +36,13 @@ model Account {
 }
 
 model LoginSession {
-  hash      String   @id
-  accountId String
-  account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  csrf      String
-  expiresAt DateTime @db.Timestamptz(3)
+  hash       String   @id
+  accountId  String
+  account    Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  csrf       String
+  expiresAt  DateTime @db.Timestamptz(3)
+  actingAs   String?
+  chooseRole Boolean  @default(false)
 
   @@index([expiresAt])
 }
@@ -163,11 +165,20 @@ model Audit {
   campaignId String
   campaign   Campaign @relation(fields: [campaignId], references: [id])
   actor      String
+  actingAs   String?
   action     String
   detail     Json
   at         DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([campaignId, at])
+}
+
+model ActingEvent {
+  id       String   @id @default(uuid())
+  at       DateTime @default(now()) @db.Timestamptz(3)
+  actor    String
+  actingAs String
+  action   String
 }
 
 model ApiKey {

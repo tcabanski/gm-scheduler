@@ -437,15 +437,16 @@ function mockDiscord(t, { base, call, ui, sessions }, handle = () => 'same-handl
     assert.equal(new URL(url).origin, base);
     return localFetch(url, options);
   });
-  return async function discordLogin(id, gmOnly, as, status = 302, tz) {
-    const query = new URLSearchParams(gmOnly ? { mode: 'gm' } : {});
+  return async function discordLogin(id, mode, as, status = 302, tz) {
+    const query = new URLSearchParams();
+    if (mode) query.set('mode', mode);
     if (tz) query.set('tz', tz);
     const start = await fetch(`${base}/auth/login${query.size ? `?${query}` : ''}`, { redirect: 'manual' });
     assert.equal(start.status, 302);
     const state = new URL(start.headers.get('location')).searchParams.get('state');
     const oauth = start.headers.get('set-cookie').split(';')[0];
     // A conflicting callback mode must have no effect in either direction.
-    const path = `/auth/callback?code=${id}&state=${state}&mode=${gmOnly ? 'admin' : 'gm'}`;
+    const path = `/auth/callback?code=${id}&state=${state}&mode=${mode === 'player' ? 'admin' : 'gm'}`;
     const prior = sessions[as]?.cookie;
     const response = await fetch(base + path, { redirect: 'manual', headers: { cookie: prior ? `${oauth}; ${prior}` : oauth } });
     assert.equal(response.status, status);
@@ -476,7 +477,7 @@ test('OAuth login requests identify and rejects mismatched state, tampered mode,
   const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(payload, 'base64url')), gm: true })).toString('base64url');
   await call(`/auth/callback?code=${admin}&state=${redirect.searchParams.get('state')}`, 400,
     { headers: { cookie: `gm_oauth=${forged}.${signature}` } });
-  await discordLogin(other, true, undefined, 403);
+  await discordLogin(other, 'gm', undefined, 403);
 });
 
 test('OAuth applies the browser timezone only on first login and replaces prior sessions', async t => {
@@ -485,10 +486,10 @@ test('OAuth applies the browser timezone only on first login and replaces prior 
   const discordLogin = mockDiscord(t, f);
   const first = '100000000000000005';
   admins.set(first, 'first-login-fixture');
-  sessions[first] = await discordLogin(first, false, undefined, 302, 'Asia/Tokyo');
+  sessions[first] = await discordLogin(first, undefined, undefined, 302, 'Asia/Tokyo');
   assert.equal((await call(`${ui}/me`, 200, { as: first })).timezone, 'Asia/Tokyo');
   await call(`${ui}/me`, 200, { as: first, method: 'PATCH', body: { timezone: 'UTC' } });
-  sessions[first] = await discordLogin(first, false, first, 302, 'Pacific/Pago_Pago');
+  sessions[first] = await discordLogin(first, undefined, first, 302, 'Pacific/Pago_Pago');
   assert.equal((await call(`${ui}/me`, 200, { as: first })).timezone, 'UTC');
 });
 
@@ -501,7 +502,7 @@ test('OAuth refreshes the GM handle only on rosters without a conflict', async t
   const shared = await campaign(f, futureSetup(f));
   await shared.addCast(200, { ...player(), discordName: ' Same-Handle ', characterName: 'Bard' }, admin);
   const discordLogin = mockDiscord(t, f);
-  sessions[gm] = await discordLogin(gm, true);
+  sessions[gm] = await discordLogin(gm, 'gm');
   assert.match(sessions[gm].cookie, /^gm_session=[\w-]{43}$/);
   assert.equal((await main.read(gm)).cast.find(row => row.isGm).discordName, 'same-handle');
   assert.equal((await shared.read(gm)).cast.find(row => row.isGm).discordName, 'fixture');
@@ -512,12 +513,12 @@ test('OAuth profile changes persist even when a roster collision blocks the GM r
   const { db, admin, sessions, call, ui, meta } = f;
   let oauthHandle = 'same-handle';
   const discordLogin = mockDiscord(t, f, () => oauthHandle);
-  sessions[admin] = await discordLogin(admin, false);
+  sessions[admin] = await discordLogin(admin, undefined);
   const { c, read, patch, addCast } = await campaign(f, { ...futureSetup(f), gmId: admin, status: 'setup' });
   const member = { ...player(), discordName: 'New-Handle' };
   const collision = await addCast(200, member, admin);
   oauthHandle = 'new-handle';
-  sessions[admin] = await discordLogin(admin, false, admin);
+  sessions[admin] = await discordLogin(admin, undefined, admin);
   assert.equal((await call(`${ui}/me`, 200, { as: admin })).admin, true);
   const ownCast = (await read()).cast;
   assert.equal(ownCast.find(row => row.isGm).discordName, 'same-handle');
@@ -525,36 +526,55 @@ test('OAuth profile changes persist even when a roster collision blocks the GM r
   assert.equal((await db.account.findUnique({ where: { id: admin } })).handle, 'new-handle');
   assert.match((await patch(409, { ...meta, gmId: admin, status: 'setup' })).error, /Discord username.*New-Handle/);
   await call(`${c}/cast/${collision.id}`, 200, { as: admin, method: 'PATCH', body: { ...member, retired: true } });
-  sessions.restricted = await discordLogin(admin, true, admin);
-  assert.equal((await read('restricted')).cast.find(row => row.isGm).discordName, 'new-handle');
+  sessions[admin] = await discordLogin(admin, undefined, admin);
+  assert.equal((await read(admin)).cast.find(row => row.isGm).discordName, 'new-handle');
 });
 
-test('OAuth signed GM mode limits admins to their campaigns and rejects altered session cookies', async t => {
+test('OAuth admin login offers chooseRole until continue, ignores legacy gm mode, rejects old gm cookies, and logs out', async t => {
   const f = await fixture(t);
-  const { admin, login, sessions, call, ui } = f;
-  await login(admin);
-  const { c } = await campaign(f);
+  const { admin, config, sessions, call, ui } = f;
   const discordLogin = mockDiscord(t, f);
-  sessions.restricted = await discordLogin(admin, true, admin);
-  const me = await call(`${ui}/me`, 200, { as: 'restricted' });
-  assert.deepEqual([me.id, me.admin], [admin, false]);
-  assert.deepEqual(await call(`${ui}/campaigns`, 200, { as: 'restricted' }), []);
-  sessions[admin] = await discordLogin(admin, false, 'restricted');
+  sessions[admin] = await discordLogin(admin, 'gm');
   assert.match(sessions[admin].cookie, /^gm_session=[\w-]{43}$/);
-  assert.equal((await call(`${ui}/me`, 200, { as: admin })).admin, true);
-  const own = await campaign(f, { ...futureSetup(f), gmId: admin, status: 'setup' });
-  sessions.restricted = await discordLogin(admin, true, admin);
-  assert.deepEqual((await call(`${ui}/campaigns`, 200, { as: 'restricted' })).map(row => row.id), [own.id]);
-  await call(c, 404, { as: 'restricted' });
-  await call(`${own.c}/audit`, 403, { as: 'restricted' });
-  await call(`${ui}/admin/processing`, 403, { as: 'restricted' });
-  await call(`${ui}/me`, 400, { as: 'restricted', method: 'PATCH', body: { timezone: 'UTC', admin: true } });
-  await call(`${ui}/me`, 200, { as: 'restricted', method: 'PATCH', body: { timezone: 'Asia/Tokyo' } });
-  await call(`${ui}/admin/processing?mode=admin`, 403, { as: 'restricted' });
-  const cookie = sessions.restricted.cookie;
-  assert.match(cookie, /^gm_session=gm\.[\w-]{43}$/);
-  for (const prefix of ['', 'GM.', 'gm.gm.'])
-    await call(`${ui}/me`, 401, { headers: { cookie: cookie.replace('gm.', prefix) } });
-  await call(`${ui}/logout`, 204, { as: 'restricted', method: 'POST' });
-  await call(`${ui}/me`, 401, { as: 'restricted' });
+  let me = await call(`${ui}/me`, 200, { as: admin });
+  assert.deepEqual([me.id, me.admin, me.chooseRole, me.playerOnly], [admin, true, true, false]);
+  assert.equal(me.adminHandle, config.admins.get(admin));
+  assert.equal(me.botLookup, false);
+  await call(`${ui}/act-as/continue`, 403, {
+    as: admin, method: 'POST', body: {}, headers: { 'x-csrf-token': '' },
+  });
+  await call(`${ui}/act-as/continue`, 403, {
+    as: admin, method: 'POST', body: {}, headers: { origin: 'https://invalid.test' },
+  });
+  await call(`${ui}/act-as/continue`, 204, { as: admin, method: 'POST', body: {} });
+  me = await call(`${ui}/me`, 200, { as: admin });
+  assert.equal(me.admin, true);
+  assert.equal('chooseRole' in me, false);
+  const raw = sessions[admin].cookie.slice('gm_session='.length);
+  for (const forged of [`gm.${raw}`, `GM.${raw}`, `gm.gm.${raw}`])
+    await call(`${ui}/me`, 401, { headers: { cookie: `gm_session=${forged}` } });
+  const sessionCookie = sessions[admin].cookie;
+  await call(`${ui}/logout`, 204, { as: admin, method: 'POST' });
+  await call(`${ui}/me`, 401, { as: admin });
+  await call(`${ui}/me`, 401, { headers: { cookie: sessionCookie } });
+});
+
+test('OAuth player mode stays limited for admins and logout invalidates the session', async t => {
+  const f = await fixture(t);
+  const { admin, sessions, login, call, ui } = f;
+  await login(admin);
+  const { c } = await campaign(f, { ...futureSetup(f), gmId: admin, status: 'setup' });
+  const discordLogin = mockDiscord(t, f);
+  sessions[admin] = await discordLogin(admin, 'player', admin);
+  assert.match(sessions[admin].cookie, /^gm_session=player\.[\w-]{43}$/);
+  const me = await call(`${ui}/me`, 200, { as: admin });
+  assert.deepEqual([me.id, me.admin, me.playerOnly], [admin, false, true]);
+  assert.ok(!('chooseRole' in me) && !('adminHandle' in me) && !('botLookup' in me));
+  await call(`${ui}/campaigns`, 403, { as: admin });
+  await call(c, 403, { as: admin });
+  await call(`${ui}/act-as`, 403, { as: admin });
+  await call(`${ui}/act-as/continue`, 403, { as: admin, method: 'POST', body: {} });
+  await call(`${ui}/admin/processing`, 403, { as: admin });
+  await call(`${ui}/logout`, 204, { as: admin, method: 'POST' });
+  await call(`${ui}/me`, 401, { as: admin });
 });

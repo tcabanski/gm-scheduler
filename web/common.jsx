@@ -66,30 +66,38 @@ export function State({ state, children }) {
     );
   return children(state.value);
 }
-export function Task({ children, success = 'Saved.' }) {
+export function Task({ children, success = 'Saved.', onBusy, errorAction }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(null);
   const [done, setDone] = useState(false);
   async function run(fn) {
+    if (busy) return;
     setBusy(true);
-    setError('');
+    onBusy?.(true);
+    setError(null);
     setDone(false);
     try {
       setDone((await fn()) !== false);
     } catch (err) {
-      setError(err.message);
+      setError(err);
     } finally {
       setBusy(false);
+      onBusy?.(false);
     }
   }
   return (
     <>
       {children(run, busy)}
-      {error && (
+      {error && (errorAction ? (
+        <div role="alert" className="error task-error">
+          <span>{error.message}</span>
+          {errorAction}
+        </div>
+      ) : (
         <p role="alert" className="error">
-          {error}
+          {error.message}
         </p>
-      )}
+      ))}
       {done && success && (
         <p role="status" className="success">
           {success}

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { adminOnly, campaignTx, fail } from './campaigns.js';
+import { adminOnly, audit, campaignTx, fail } from './campaigns.js';
 import { change } from './attendance.js';
 import { rateLimit } from './auth.js';
 import { testDM } from './delivery.js';
@@ -10,7 +10,7 @@ const guildSchema = z.strictObject({ guildId: snowflake, channelId: snowflake, t
 const changeSchema = z.strictObject({ out: z.boolean(), reason: text(180).optional(), private: z.boolean().optional(), edit: z.boolean().optional(), castId: uuid.optional() });
 const castWhere = { retired: false, isGm: false };
 const canManage = (req, c) => !req.playerOnly && (req.admin || c.gmId === req.actor);
-const ownCast = (req, cast) => req.gmOnly ? undefined : cast.find((p) => p.discordId === req.actor);
+const ownCast = (req, cast) => cast.find((p) => p.discordId === req.actor);
 const future = (now) => ({ cancelled: false, startsAt: { gt: now } });
 const playerFields = { id: true, discordId: true, discordName: true };
 const configured = (config) => Boolean(config.botToken && config.publicKey);
@@ -35,7 +35,18 @@ export function discordUiRoutes(router, db, config) {
     const enabledAt = enabled ? new Date() : null;
     const failed = enabled && (!configured(config) || !(await testDM(config, req.actor)));
     const data = { enabled, failed, enabledAt };
-    const row = await db.discordPreference.upsert({ where: { accountId: req.actor }, create: { accountId: req.actor, ...data }, update: data });
+    const save = (tx) => tx.discordPreference.upsert({
+      where: { accountId: req.actor }, create: { accountId: req.actor, ...data }, update: data,
+    });
+    const row = req.session.actingAs
+      ? await db.$transaction(async (tx) => {
+        const row = await save(tx);
+        await tx.actingEvent.create({
+          data: { actor: req.session.accountId, actingAs: req.session.actingAs, action: 'preference.updated' },
+        });
+        return row;
+      })
+      : await save(db);
     res.json(preferenceView(config, row));
   });
 
@@ -58,7 +69,7 @@ export function discordUiRoutes(router, db, config) {
   router.get('/attendance', async (req, res) => {
     const where = { status: 'active', ...(req.admin ? {} : { OR: [
       ...(!req.playerOnly ? [{ gmId: req.actor }] : []),
-      ...(!req.gmOnly ? [{ cast: { some: { ...castWhere, discordId: req.actor } } }] : []),
+      { cast: { some: { ...castWhere, discordId: req.actor } } },
     ] }) };
     const campaigns = await db.campaign.findMany({ where, select: { id: true } });
     const rows = [];
@@ -109,7 +120,10 @@ export function discordUiRoutes(router, db, config) {
       if (!slot || c.status !== 'active') fail(404, 'Session not found');
       // If a player-mode account also happens to GM this campaign, constrain
       // change's GM override to the linked player's own cast ID.
-      return change(tx, c, slot, req.actor, !gm && c.gmId === req.actor ? { ...data, castId: own.id } : data, req.admin);
+      const changed = await change(tx, c, slot, req.actor, !gm && c.gmId === req.actor ? { ...data, castId: own.id } : data, req.admin);
+      if (changed && req.session.actingAs)
+        await audit(tx, c, req.session.accountId, 'attendance.updated', { slotId: slot.id }, req.session.actingAs);
+      return changed;
     });
     res.json({ changed });
   });

@@ -37,12 +37,41 @@ export async function fixture(t, { staticDir = false } = {}) {
   const base = `http://127.0.0.1:${server.address().port}`;
   config.origin = base;
   const sessions = {};
-  async function login(id, gmOnly = false) {
-    const raw = (gmOnly ? 'gm.' : '') + token(), csrf = token();
+  async function login(id) {
+    const raw = token(), csrf = token();
     await db.account.upsert({ where: { id }, update: {}, create: { id, handle: id === other ? 'same-handle' : 'fixture', timezone: 'UTC' } });
     await db.loginSession.create({ data: { hash: digest(raw), csrf, accountId: id, expiresAt: new Date(Date.now() + 3600000) } });
     sessions[id] = { cookie: `gm_session=${raw}`, origin: base, 'x-csrf-token': csrf };
   }
+  async function rotate(as, path, body, pattern) {
+    const before = { ...sessions[as] };
+    const response = await fetch(base + path, {
+      method: 'POST',
+      headers: { ...before, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const text = await response.text();
+    assert.equal(response.status, 204, `POST ${path}: ${response.status} ${text}`);
+    assert.equal(text, '');
+    const cookie = response.headers.getSetCookie()
+      .find(value => value.startsWith('gm_session='))?.split(';')[0];
+    assert.ok(cookie, `${path}: rotated session cookie`);
+    assert.match(cookie, pattern);
+    assert.notEqual(cookie, before.cookie, `${path}: session cookie changed`);
+    const meResponse = await fetch(`${base}${ui}/me`, { headers: { cookie } });
+    assert.equal(meResponse.status, 200);
+    const profile = await meResponse.json();
+    assert.notEqual(profile.csrf, before['x-csrf-token'], `${path}: csrf changed`);
+    sessions[as] = { cookie, origin: base, 'x-csrf-token': profile.csrf };
+    assert.equal((await fetch(`${base}${ui}/me`, { headers: { cookie: before.cookie } })).status, 401);
+    await call(`${ui}/me`, 403, {
+      as, method: 'PATCH', body: { timezone: 'UTC' },
+      headers: { 'x-csrf-token': before['x-csrf-token'] },
+    });
+    return profile;
+  }
+  const actAs = (as, gmId) => rotate(as, `${ui}/act-as`, { gmId }, /^gm_session=acting\.[\w-]{43}$/);
+  const stopActing = as => rotate(as, `${ui}/act-as/stop`, {}, /^gm_session=[\w-]{43}$/);
   async function call(path, code, { as, key, method = 'GET', body, headers } = {}) {
     const response = await fetch(base + path, { method, headers: { ...sessions[as], ...(key ? { authorization: `Bearer ${key}` } : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -57,5 +86,5 @@ export async function fixture(t, { staticDir = false } = {}) {
   const firstRule = { effective: d(-1), firstDate: d(-1), localTime: '09:00', timezone: 'UTC', honorsDst: true, duration: 120, pattern: 'weekly' };
   const meta = { name: 'Fixture campaign', shortName: 'FC', system: 'Fixture system', description: 'Synthetic content', gmId: gm, gmName: 'same-handle' };
   const post = (code, body) => call(`${ui}/campaigns`, code, { as: admin, method: 'POST', body });
-  return { db, config, base, admin, gm, other, admins, sessions, login, call, ui, today, d, meta, firstRule, card, post };
+  return { db, config, base, admin, gm, other, admins, sessions, login, actAs, stopActing, call, ui, today, d, meta, firstRule, card, post };
 }

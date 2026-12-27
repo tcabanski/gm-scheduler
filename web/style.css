@@ -472,6 +472,18 @@ input[type='checkbox'] {
   background: #22352c;
   color: #c0ebca;
 }
+.task-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.task-error span { min-width: 0; }
+.task-error button {
+  background: #21191c;
+  color: #ffe0e2;
+  border-color: #cd868a;
+}
 .timeline {
   padding-inline-start: 1.7rem;
 }
@@ -504,6 +516,7 @@ dd {
 .entry {
   min-height: 100vh;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   text-align: center;
 }
@@ -513,6 +526,7 @@ dd {
   border-radius: 1rem;
   background: var(--paper);
   width: min(100%, 36rem);
+  min-width: 0;
 }
 .entry .button {
   margin: 0.65rem 0;
@@ -587,6 +601,75 @@ dd {
 .absence-editor .check input { flex: none; }
 .attendance-row summary { min-width: 44px; }
 .entry .hero > .button { margin-inline: 0.25rem; }
+.acting-banner {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--gold);
+  color: #21191c;
+  border-bottom: 1px solid #9d8058;
+}
+.acting-banner-inner {
+  max-width: 1216px;
+  margin: auto;
+  padding: 0.3rem clamp(1rem, 4vw, 2rem);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem 0.75rem;
+}
+.acting-banner p {
+  margin: 0;
+  flex: 1 1 14rem;
+  min-width: 0;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+.acting-banner button {
+  background: #21191c;
+  color: var(--gold);
+  border-color: #21191c;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.acting-banner button:hover { color: #ffe0a8; border-color: #21191c; }
+.acting-banner :focus-visible { outline-color: #21191c; }
+.acting-banner .error {
+  flex-basis: 100%;
+  margin: 0;
+  background: #21191c;
+  color: #ffe0e2;
+}
+.acting-banner .error button {
+  background: var(--gold);
+  color: #21191c;
+  border-color: #21191c;
+}
+.role-choice {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.role-choice .role-choice-actions { justify-content: center; margin-top: 0.55rem; }
+.role-choice .role-choice-actions > * { max-width: 100%; }
+.role-choice .role-choice-actions > button { overflow-wrap: anywhere; }
+.role-choice .role-warning { max-width: 42ch; margin-inline: auto; }
+.role-choice .role-signed-in { max-width: 100%; overflow-wrap: anywhere; }
+.role-choice .field { text-align: left; margin-bottom: 0.35rem; grid-template-columns: minmax(0, 1fr); }
+.role-choice .field,
+.role-choice select { min-width: 0; max-width: 100%; }
+.role-choice .role-choice-error { display: grid; gap: 0.45rem; justify-items: center; }
+.role-choice .role-choice-error .actions { justify-content: center; }
+.role-choice .error { text-align: left; }
+.role-choice h2 { margin-top: 1.25rem; }
+.role-dialog {
+  max-height: calc(100dvh - 2rem);
+  max-width: calc(100vw - 2rem);
+  min-width: 0;
+  overflow: auto;
+}
+.role-dialog .role-choice-actions { justify-content: flex-end; }
 .archive-zone { border-top: 1px solid var(--field); }
 button.danger { color: #ffb5b8; background: #36212b; border-color: #cd868a; }
 @media (max-width: 900px) {
@@ -614,4 +697,9 @@ button.danger { color: #ffb5b8; background: #36212b; border-color: #cd868a; }
   .hero {
     padding-bottom: 1.05rem;
   }
+}
+@media (max-width: 420px) {
+  .role-choice .role-choice-actions > button,
+  .role-choice .role-choice-actions > .button { width: 100%; }
+  .role-choice select { font-size: max(16px, 1rem); }
 }

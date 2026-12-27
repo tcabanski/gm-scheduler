@@ -1,0 +1,13 @@
+BEGIN;
+ALTER TABLE "LoginSession" ADD COLUMN "actingAs" TEXT, ADD COLUMN "chooseRole" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "Audit" ADD COLUMN "actingAs" TEXT;
+
+CREATE TABLE "ActingEvent" (
+    "id" TEXT NOT NULL,
+    "at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "actor" TEXT NOT NULL,
+    "actingAs" TEXT NOT NULL,
+    "action" TEXT NOT NULL,
+    CONSTRAINT "ActingEvent_pkey" PRIMARY KEY ("id")
+);
+COMMIT;

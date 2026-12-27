@@ -30,7 +30,7 @@ async function setup(f, extra = {}) {
 
 test('attendance scopes rows, private reasons, and changes to assigned GM, scheduler admins and linked players', async t => {
   const f = await fixture(t);
-  const { db, config, gm, other, admin, call, login, ui } = f;
+  const { db, config, gm, other, admin, call, login, actAs, ui } = f;
   for (const id of [gm, other, admin]) await login(id);
   const id = await setup(f);
   const hidden = await setup(f, { gmId: admin });
@@ -91,7 +91,8 @@ test('attendance scopes rows, private reasons, and changes to assigned GM, sched
   assert.deepEqual(await put(admin, { out: false, castId: unlinked.id }), { changed: true });
   assert.deepEqual(await put(admin, { out: true, castId: unlinked.id, reason: 'Admin out', private: false }), { changed: true });
   assert.equal((await row(admin)).out.find(r => r.castId === unlinked.id).private, true);
-  await login(admin, true);
+  const selfActing = await actAs(admin, admin);
+  assert.deepEqual([selfActing.id, selfActing.admin, selfActing.actingAs], [admin, false, true]);
   assert.equal(await row(admin), undefined);
   assert.ok((await call(path, 200, { as: admin })).every(r => r.campaignId === hidden && r.gm));
   await put(admin, { out: false, castId: player.id }, 404);
@@ -221,7 +222,9 @@ test('OAuth uses signed player mode, genuine own links, and permanently limited 
   }
   const unrelated = '100000000000000019';
   await oauth(unrelated, 'normal', 403);
-  await oauth(other, 'gm', 403);
+  const legacyGmMode = await oauth(other, 'gm');
+  assert.deepEqual([legacyGmMode.id, legacyGmMode.admin, legacyGmMode.playerOnly], [other, false, true]);
+  assert.match(sessions[other].cookie, /^gm_session=player\.[\w-]{43}$/);
   assert.equal((await oauth(other, 'normal')).playerOnly, true);
   assert.match(sessions[other].cookie, /^gm_session=player\.[\w-]{43}$/);
   await call(`${ui}/campaigns/${id}`, 403, { as: other });
@@ -247,7 +250,7 @@ test('OAuth uses signed player mode, genuine own links, and permanently limited 
     await call(`${ui}/notifications`, 403, { as, method: 'POST', body: { enabled: false } });
   }
   assert.deepEqual(await db.discordPreference.findUnique({ where: { accountId: admin } }), adminPreference);
-  for (const prefix of ['', 'gm.', 'player.player.']) await call(`${ui}/me`, 401, { headers: { cookie: sessions[admin].cookie.replace('player.', prefix) } });
+  for (const prefix of ['', 'gm.', 'player.player.', 'acting.']) await call(`${ui}/me`, 401, { headers: { cookie: sessions[admin].cookie.replace('player.', prefix) } });
   const adminCast = await roster(f, id, admin, 'Linked admin');
   const rows = await call(`${ui}/attendance`, 200, { as: admin });
   assert.ok(rows.length && rows.every(r => !r.gm && r.castId === adminCast.id && r.campaignId === id));

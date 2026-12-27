@@ -68,12 +68,13 @@ Nonblank **Foundry world ID** and **Recording channel ID** are each unique acros
 
 Normal Discord sign-in (`<APP_ORIGIN>/auth/login`) uses the account's real assignments: configured superadmins administer the installation, assigned GMs manage their campaigns, and active players linked by Discord ID can access their own campaigns' future attendance. Unrelated accounts cannot sign in. A username match alone does not grant access. The assigned GM and unrestricted scheduler superadmins can see the full attendance list, including private reasons. Players cannot see other players' private reasons.
 
-A configured superadmin can also open either of these URLs directly:
+After Discord sign-in, the role screen shows your real Discord handle under **Signed in as** and lets an unrestricted superadmin choose **Continue as Superadmin**, **Act as GM**, or **Sign out**. This screen appears only for unrestricted superadmins, never at a public URL. **Act as GM** lists GMs assigned to at least one campaign, including never-signed-in GMs (default timezone UTC), with each GM's campaign count; duplicate handles also show the Discord ID. Selecting a GM shows a full confirmation line with their handle, Discord ID, campaign count, and the warning **Changes are live for the selected GM, including notifications.** You **can choose yourself** when your account is assigned as a GM. The same **Act as GM…** dialog is available later from the superadmin profile menu; Cancel keeps unsaved work in place.
 
-- `<APP_ORIGIN>/auth/login?mode=gm` — GM-only session, limited to campaigns assigned to that account.
-- `<APP_ORIGIN>/auth/login?mode=player` — player-only session, limited to that account's active player assignments (empty if none).
+Acting as GM is not simulated impersonation: saves apply to the selected GM and edits use that GM's real access, keeping their assigned-campaign management plus any player attendance linked to the same Discord ID, without superadmin-only pages. While acting, campaign **Audit** records the real superadmin account as `actor` and the selected GM as `actingAs`. Nested role switching is not allowed while acting; return with **Return to Superadmin** in the sticky **Acting as GM: … · Changes are live.** banner, or sign out.
 
-Neither mode impersonates another user or simulates changes: sign in with your own Discord account and edits are real. Use separate browser profiles for simultaneous sessions. Log out and use normal sign-in to return to admin access. The campaign **Audit** tab, **Calendar**, processing administration and API-key administration are restricted to unrestricted superadmin sessions.
+Role switches refresh the app so stale data is cleared, and other open tabs reload too. Drafts stay tied to the active account and acting session.
+
+The player-only option is unchanged: `<APP_ORIGIN>/auth/login?mode=player` gives a player-only session limited to the account's active player assignments (empty if none). The removed `gm` login parameter (`?mode=gm`) is no longer accepted or forwarded; sign-in uses the account's real assignments. Use separate browser profiles for simultaneous independent sessions. The campaign **Audit** tab, **Calendar**, processing administration and API-key administration are restricted to unrestricted superadmin sessions.
 
 ### Attendance and Discord
 

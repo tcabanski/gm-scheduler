@@ -1,6 +1,6 @@
 import express from 'express';
 import { resolve } from 'node:path';
-import { auth, rateLimit } from './auth.js';
+import { auth, digest, rateLimit } from './auth.js';
 import { campaignRoutes, campaignTx, fail } from './campaigns.js';
 import { reconcile } from './schedule.js';
 import { adminRoutes, workflowRoutes } from './workflows.js';
@@ -57,6 +57,10 @@ export function makeApp(db, config, { staticDir = 'dist' } = {}) {
       csrf: req.session.csrf,
       admin: req.admin,
       playerOnly: req.playerOnly,
+      ...(req.admin && req.session.chooseRole ? { chooseRole: true } : {}),
+      ...(req.session.actingAs
+        ? { actingAs: true, actingScope: digest('draft:' + req.session.hash) }
+        : {}),
       ...(req.admin
         ? { adminHandle: config.admins.get(req.actor), botLookup: Boolean(config.botToken) }
         : {}),
@@ -64,9 +68,27 @@ export function makeApp(db, config, { staticDir = 'dist' } = {}) {
   );
   ui.patch('/me', async (req, res) => {
     const data = parse(z.strictObject({ timezone: zone }), req.body);
-    res.json(await db.account.update({ where: { id: req.actor }, data }));
+    const actor = req.session.accountId;
+    res.json(
+      await db.$transaction(async (tx) => {
+        const account = await tx.account.upsert({
+          where: { id: req.actor },
+          create: { id: req.actor, handle: req.session.account.handle, timezone: data.timezone },
+          update: data,
+        });
+        if (req.session.actingAs)
+          await tx.actingEvent.create({
+            data: { actor, actingAs: req.session.actingAs, action: 'profile.updated' },
+          });
+        return account;
+      }),
+    );
   });
   ui.post('/logout', login.logout);
+  ui.get('/act-as', login.actAsList);
+  ui.post('/act-as', login.actAsStart);
+  ui.post('/act-as/stop', login.actAsStop);
+  ui.post('/act-as/continue', login.actAsContinue);
   discordUiRoutes(ui, db, config);
   ui.use('/campaigns', (req, res, next) => {
     if (req.playerOnly) fail(403, 'GM access required');

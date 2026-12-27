@@ -247,7 +247,7 @@ function AuditList({ api, path, version, zone }) {
               <li key={row.id}>
                 <strong>{events[row.action] ?? row.action}</strong>{' '}
                 <time dateTime={row.at}>{when(row.at, zone)}</time>
-                <small>Actor: {row.actor}</small>
+                <small>Actor: {row.actor}{row.actingAs && ` acting as ${row.actingAs}`}</small>
                 {Object.keys(row.detail).length > 0 && (
                   <details>
                     <summary>Event details</summary>
@@ -313,7 +313,9 @@ export function Campaign({ id, me, api, origin }) {
   const [tab, setTab] = useState(me.admin && query.get('tab') === 'configure' ? 'Configure' : 'Schedule');
   const [browse, setBrowse] = useState('');
   const around = query.get('around');
-  const draftKey = `scheduler:drafts:${me.id}:${id}`;
+  const draftKey = me.actingAs
+    ? `scheduler:drafts:${me.id}:${me.actingScope}:${id}`
+    : `scheduler:drafts:${me.id}:${id}`;
   const [drafts, setDrafts] = useState(() => {
     try { return JSON.parse(sessionStorage.getItem(draftKey) || '{}'); }
     catch { return {}; }

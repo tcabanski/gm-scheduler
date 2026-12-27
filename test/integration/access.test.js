@@ -30,7 +30,7 @@ async function deny(call, path, status, error, options) {
 }
 
 test('UI access by session, campaign assignment, and effective admin role', async t => {
-  const { db, config, base, admin, gm, other, login, call, ui, d, meta, firstRule, post } = await fixture(t);
+  const { db, config, base, admin, gm, other, login, actAs, stopActing, call, ui, d, meta, firstRule, post } = await fixture(t);
   await login(admin);
   await login(gm);
   await login(other);
@@ -107,6 +107,10 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
     ['admin', 'GET', processing, 200],
     ['admin', 'GET', `${ui}/admin/calendar`, 200],
     ['admin', 'POST', `${processing}/${latest.id}/retry`, 200],
+    ['admin', 'GET', `${ui}/act-as`, 200],
+    ['admin', 'POST', `${ui}/act-as/continue`, 204, {}],
+    ['lifecycleStart', 'POST', `${ui}/act-as`, 204, { gmId: admin }],
+    ['lifecycleStop', 'POST', `${ui}/act-as/stop`, 204, {}],
     ['session', 'POST', `${ui}/logout`, 204],
   ];
 
@@ -114,21 +118,33 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
   for (const [policy, method, path, ok, body] of routes) {
     const options = { method, body };
     const local = policy === 'owner' || policy === 'campaignAdmin' || policy === 'attendance';
+    const lifecycle = policy === 'lifecycleStart' || policy === 'lifecycleStop';
     await deny(call, path, 401, signIn, options);
     if (policy === 'session') {
       if (method !== 'POST') await call(path, ok, { ...options, as: other });
+    } else if (policy === 'lifecycleStart') {
+      await deny(call, path, 403, forbidden, { ...options, as: other });
+      await deny(call, path, 403, forbidden, { ...options, as: gm });
+    } else if (policy === 'lifecycleStop') {
+      await deny(call, path, 403, 'Not acting as a GM', { ...options, as: other });
+      await deny(call, path, 403, 'Not acting as a GM', { ...options, as: gm });
+      await deny(call, path, 403, 'Not acting as a GM', { ...options, as: admin });
     } else {
       await deny(call, path, local ? 404 : 403, policy === 'attendance' ? 'Session not found' : local ? notFound : forbidden, { ...options, as: other });
     }
     const adminOnly = policy === 'admin' || policy === 'campaignAdmin';
     if (adminOnly) await deny(call, path, 403, forbidden, { ...options, as: gm });
     const as = adminOnly ? admin : gm;
+    const csrfAs = lifecycle ? admin : as;
     if (method !== 'GET') {
-      await deny(call, path, 403, 'Invalid CSRF token or origin', { ...options, as, headers: { 'x-csrf-token': '' } });
+      await deny(call, path, 403, 'Invalid CSRF token or origin', { ...options, as: csrfAs, headers: { 'x-csrf-token': '' } });
+      await deny(call, path, 403, 'Invalid CSRF token or origin', { ...options, as: csrfAs, headers: { origin: 'https://invalid.test' } });
     }
+    if (lifecycle) continue;
     const result = await call(path, ok, { ...options, as });
     if (policy === 'attendance') {
       await deny(call, path, 403, 'Invalid CSRF token or origin', { ...options, as: admin, headers: { 'x-csrf-token': '' } });
+      await deny(call, path, 403, 'Invalid CSRF token or origin', { ...options, as: admin, headers: { origin: 'https://invalid.test' } });
       await call(path, ok, { ...options, as: admin });
     }
     if (path === `${ui}/attendance`) {
@@ -160,14 +176,20 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
   await deny(call, `${ui}/me`, 401, signIn, { as: other });
   await deny(call, `${ui}/me`, 401, signIn, { as: other, method: 'PATCH', body: timezone });
 
-  await login(admin, true);
+  const selfActing = await actAs(admin, admin);
+  assert.deepEqual([selfActing.id, selfActing.admin, selfActing.actingAs], [admin, false, true]);
+  assert.ok(!('adminHandle' in selfActing) && !('botLookup' in selfActing));
   for (const [policy, method, path, ok, body] of routes) {
     const options = { as: admin, method, body };
+    if (method !== 'GET') {
+      await deny(call, path, 403, 'Invalid CSRF token or origin', { ...options, headers: { 'x-csrf-token': '' } });
+      await deny(call, path, 403, 'Invalid CSRF token or origin', { ...options, headers: { origin: 'https://invalid.test' } });
+    }
     if (policy === 'session') {
       const result = await call(path, ok, options);
       if (path === `${ui}/me` && method === 'GET') {
-        assert.equal(result.admin, false);
-        assert.ok(!('adminHandle' in result) && !('botLookup' in result));
+        assert.deepEqual([result.id, result.admin, result.actingAs], [admin, false, true]);
+        assert.ok(!('adminHandle' in result) && !('botLookup' in result) && !('chooseRole' in result));
         const detail = await call(own, 200, { as: admin });
         assert.ok(!('settings' in detail));
         await call(`${own}/cast/${detail.cast[0].id}`, 200, { as: admin, method: 'PATCH', body: { realName: 'GM only' } });
@@ -176,8 +198,10 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
       if (path === `${ui}/attendance` && method === 'GET') {
         assert.ok(result.length && result.every(row => row.campaignId === ownId && row.gm));
       }
-    } else if (policy === 'admin') {
+    } else if (policy === 'admin' || policy === 'lifecycleStart') {
       await deny(call, path, 403, forbidden, options);
+    } else if (policy === 'lifecycleStop') {
+      continue;
     } else if (policy === 'attendance') {
       await deny(call, path, 404, 'Session not found', options);
     } else {
@@ -186,6 +210,17 @@ test('UI access by session, campaign assignment, and effective admin role', asyn
     }
   }
   assert.equal(discord.mock.callCount(), 2);
+
+  await login(admin);
+  const startedAgain = await actAs(admin, admin);
+  assert.deepEqual([startedAgain.id, startedAgain.admin, startedAgain.actingAs], [admin, false, true]);
+  await deny(call, `${ui}/act-as/continue`, 403, forbidden, { as: admin, method: 'POST', body: {} });
+  await deny(call, `${ui}/act-as`, 403, forbidden, { as: admin });
+  const stopped = await stopActing(admin);
+  assert.equal(stopped.id, admin);
+  assert.equal(stopped.admin, true);
+  assert.ok(!('actingAs' in stopped));
+  await call(`${ui}/admin/processing`, 200, { as: admin });
 });
 
 test('v1 access requires the endpoint scope, not merely a browser session or another valid key', async t => {

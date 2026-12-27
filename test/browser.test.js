@@ -115,6 +115,7 @@ async function fixture(t, { me = account(), routes = {}, locale = 'fr-FR', viewp
 
 const field = (scope, name) => scope.getByLabel(name, { exact: true });
 const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+const visible = (locator) => locator.waitFor({ state: 'visible' });
 const marker = (input) => input.locator('..').locator('.required-marker');
 const noOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 const section = (scope, name) => scope.getByText(name, { exact: true });
@@ -600,6 +601,8 @@ test('dashboard saves the account timezone and uses it on campaign pages', async
   } });
   await page.goto(base);
   await page.getByRole('heading', { name: 'Your campaigns' }).waitFor();
+  for (const name of ['Create a campaign', 'Calendar', 'Processing', 'API keys', 'Discord settings'])
+    assert.equal(await page.getByText(name, { exact: true }).count(), 0, name);
   const buildLabel = page.locator('header.top .build-label');
   const label = await buildLabel.innerText();
   const series = pkg.version.split('.').slice(0, 2).join('.');
@@ -607,6 +610,9 @@ test('dashboard saves the account timezone and uses it on campaign pages', async
   const card = page.getByRole('article').filter({ has: page.getByRole('link', { name: 'Fixture Vale' }) });
   assert.match(await card.innerText(), /GM fixture-gm\s+Regular schedule\s+Sunday · Every 2 weeks\s+Next session/);
   await page.locator('.profile summary').click();
+  await page.getByText('GM · assigned campaigns', { exact: true }).waitFor();
+  assert.equal(await button(page, 'Act as GM…').count(), 0);
+  assert.equal(await button(page, 'Return to Superadmin').count(), 0);
   await field(page, 'Your IANA timezone').fill('Asia/Tokyo');
   assert.deepEqual(await submit(page, 'PATCH', '/me', () => button(page, 'Save timezone').click()), {
     status: 200, data: { timezone: 'Asia/Tokyo' },
@@ -624,16 +630,19 @@ test('dashboard saves the account timezone and uses it on campaign pages', async
   assert.equal(await button(page, 'Audit').count(), 0);
 });
 
-test('GM-only mode hides admin controls and rejects direct admin navigation', async (t) => {
+test('acting GM mode hides admin controls and rejects direct admin navigation', async (t) => {
   const c = campaign();
   c.cast[0] = { ...c.cast[0], discordId: adminId, discordName: 'fixture-admin' };
-  // The same Discord account used by the admin tests is signed in without admin privileges.
-  const { page, base } = await fixture(t, { me: account({ id: adminId }), routes: { [`GET ${campaignPath}`]: reply(c) } });
+  const me = { ...account({ id: adminId }), actingAs: true, actingScope: 'fixture-scope' };
+  const { page, base } = await fixture(t, { me, routes: { [`GET ${campaignPath}`]: reply(c) } });
   await page.goto(`${base}${campaignPath}`);
   await page.getByRole('heading', { name: c.name, exact: true }).waitFor();
   assert.equal(await button(page, 'Configure').count(), 0);
   assert.equal(await button(page, 'Audit').count(), 0);
-  for (const name of ['Processing', 'API keys']) assert.equal(await page.getByRole('link', { name, exact: true }).count(), 0);
+  for (const name of ['Processing', 'API keys', 'Calendar', 'Discord settings'])
+    assert.equal(await page.getByRole('link', { name, exact: true }).count(), 0, name);
+  assert.equal(await button(page, 'Act as GM…').count(), 0);
+  await visible(button(page, 'Return to Superadmin'));
   await page.goto(`${base}/admin/processing`);
   await page.getByRole('alert').filter({ hasText: 'Superadmin access required.' }).waitFor();
 });
@@ -1160,18 +1169,18 @@ test('anonymous landing links to Discord login with the browser timezone', async
   assert.equal(await page.locator('main a[href^="/auth/login"]').count(), 1);
 });
 
-async function checkLogin(t, gmOnly) {
+async function checkLogin(t, legacyGm) {
   const { page, base, oauthRedirect } = await fixture(t, { me: null });
   const loginURL = `${base}/auth/login`;
-  if (gmOnly) await page.context().addCookies([{ name: 'gm_session', value: 'x'.repeat(43), url: base }]);
-  const response = await page.goto(gmOnly ? `${loginURL}?mode=gm&unused=1` : loginURL, { waitUntil: 'commit' });
+  if (legacyGm) await page.context().addCookies([{ name: 'gm_session', value: 'x'.repeat(43), url: base }]);
+  const response = await page.goto(legacyGm ? `${loginURL}?mode=gm&unused=1` : loginURL, { waitUntil: 'commit' });
   assert.equal(response.status(), 200);
-  await page.waitForURL(`${loginURL}?tz=Pacific%2FPago_Pago${gmOnly ? '&mode=gm' : ''}`);
+  await page.waitForURL(`${loginURL}?tz=Pacific%2FPago_Pago`);
   assert.match(oauthRedirect(), /^https:\/\/discord\.com\/oauth2\/authorize\?/);
 }
 
 test('direct login adds the browser timezone before starting Discord OAuth', (t) => checkLogin(t, false));
-test('GM-only login preserves its mode and drops unrelated query parameters', (t) => checkLogin(t, true));
+test('legacy GM login mode is dropped and unrelated query parameters are removed', (t) => checkLogin(t, true));
 
 test('normal Discord login opens the schedule for an automatically limited player', async t => {
   let signedIn = false;
@@ -1244,7 +1253,7 @@ test('limited player sees own schedule, preserves optional absence draft on erro
   const row = attendanceRow({ title: 'A long adventure '.repeat(12), out: [{ castId: 'player-2', name: 'Ash', reason: 'Not for other players', private: true }] });
   const skipped = attendanceRow({ slotId: 'skip-1', skipped: true, number: null, title: '', startsAt: '2099-12-31T18:00:00Z' });
   let reject = true;
-  const { page, base } = await fixture(t, { me: { ...account({ admin: true }), playerOnly: true }, routes: {
+  const { page, base } = await fixture(t, { me: { ...account(), playerOnly: true }, routes: {
     'GET /attendance': () => reply([skipped, row]),
     [`PUT /attendance/${slotId}`]: request => {
       const data = request.postDataJSON();
@@ -1259,6 +1268,8 @@ test('limited player sees own schedule, preserves optional absence draft on erro
   await page.goto(base);
   await page.getByRole('heading', { name: 'Your schedule' }).waitFor();
   for (const name of ['Campaigns', 'Calendar', 'Discord settings', 'API keys', 'Processing']) assert.equal(await page.getByRole('link', { name, exact: true }).count(), 0);
+  assert.equal(await button(page, 'Act as GM…').count(), 0);
+  assert.equal(await button(page, 'Return to Superadmin').count(), 0);
   const card = page.locator('.attendance-row').first();
   await card.getByText('1/2 expected').waitFor();
   assert.equal(await card.getByText('Manage player attendance').count(), 0);
@@ -1380,8 +1391,9 @@ test('unrestricted scheduler admin manages attendance without cast membership', 
   assert.equal(await page.getByRole('link', { name: 'Manage attendance' }).count(), 0);
 });
 
-test('scheduler admin in limited GM mode has no attendance without an assignment', async t => {
-  const { page, base } = await fixture(t, { me: account({ id: adminId }), routes: {
+test('scheduler admin acting as GM has no attendance without an assignment', async t => {
+  const me = { ...account({ id: adminId }), actingAs: true, actingScope: 'fixture-scope' };
+  const { page, base } = await fixture(t, { me, routes: {
     'GET /attendance': reply([]),
     'GET /campaigns': reply([]),
   } });
@@ -1389,6 +1401,9 @@ test('scheduler admin in limited GM mode has no attendance without an assignment
   await page.getByText('No upcoming sessions for your assigned campaigns.').waitFor();
   assert.equal(await page.getByText('Manage attendance for all active campaigns.').count(), 0);
   assert.equal(await page.locator('.attendance-row').count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Calendar', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'API keys', exact: true }).count(), 0);
+  await visible(button(page, 'Return to Superadmin'));
 });
 
 test('attendance loading failure retries to empty state', async t => {
@@ -1468,4 +1483,145 @@ test('admin Discord guild settings default Monday local hour, retain inputs on f
   assert.equal((await submit(page, 'PUT', '/admin/discord', () => button(saved, 'Save guild settings').click())).data.hour, 9);
   await saved.getByRole('status').filter({ hasText: 'Saved.' }).waitFor();
   await checkLedgerLayout(page);
+});
+
+test('entry role choice handles loading, disabled controls, error retry, empty state, and superadmin continue', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let reads = 0;
+  let continued = 0;
+  const longAdmin = 'a'.repeat(120);
+  const me = { ...account({ admin: true }), handle: longAdmin, adminHandle: longAdmin, chooseRole: true };
+  const { page, base } = await fixture(t, { me, routes: {
+    'GET /act-as': async () => {
+      reads++;
+      if (reads === 1) {
+        await gate;
+        return error(503, 'GM assignments unavailable');
+      }
+      return reply([]);
+    },
+    'POST /act-as/continue': () => {
+      continued++;
+      return { status: 204 };
+    },
+    'GET /campaigns': reply([]),
+  } });
+  await page.goto(base);
+  await page.getByRole('heading', { name: 'Choose your role', exact: true }).waitFor();
+  await page.getByText(`Signed in as ${longAdmin}`, { exact: true }).waitFor();
+  await page.getByRole('status').filter({ hasText: 'Loading GM assignments…' }).waitFor();
+  await page.locator('.role-warning').filter({ hasText: /live/i }).waitFor();
+  const select = field(page, 'Choose a GM');
+  assert.ok(await select.isDisabled());
+  assert.ok(await button(page, 'Continue as GM').isDisabled());
+  assert.ok(await button(page, 'Continue as Superadmin').isEnabled());
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.ok(await noOverflow(page), `Overflow at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  release();
+  await page.getByRole('alert').filter({ hasText: 'GM assignments unavailable' }).waitFor();
+  assert.ok(await select.isDisabled());
+  assert.ok(await button(page, 'Continue as GM').isDisabled());
+  await button(page, 'Try again').click();
+  await page.getByRole('status').filter({ hasText: 'No assigned GMs.' }).waitFor();
+  assert.equal(reads, 2);
+  assert.ok(await select.isDisabled());
+  assert.ok(await button(page, 'Continue as GM').isDisabled());
+  const result = await submit(page, 'POST', '/act-as/continue', () => button(page, 'Continue as Superadmin').click());
+  assert.equal(result.status, 204);
+  assert.equal(continued, 1);
+  await page.getByRole('heading', { name: 'Your campaigns', exact: true }).waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Choose your role' }).count(), 0);
+  await visible(page.getByRole('link', { name: 'Calendar', exact: true }));
+  await page.locator('.profile summary').click();
+  await visible(button(page, 'Act as GM…'));
+});
+
+test('profile role dialog cancels, live-switches to a long-handle GM, and keeps sticky return on phones', async t => {
+  const longHandle = `gm-${'x'.repeat(96)}`;
+  let acting = false;
+  let stopCount = 0;
+  const admin = account({ admin: true });
+  const actingMe = {
+    id: gmId, handle: longHandle, timezone: 'Pacific/Niue', csrf, admin: false,
+    playerOnly: false, actingAs: true, actingScope: 'fixture-scope',
+  };
+  const rows = Array.from({ length: 20 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index + 100).padStart(12, '0')}`,
+    name: `Fixture campaign ${index + 1}`,
+    shortName: 'FC',
+    system: 'Test system',
+    status: 'active',
+    gm: longHandle,
+    recurrence: 'Every week',
+    next: { startsAt: '2090-01-02T10:00:00.000Z', number: 1, content: { title: 'The Crossing' } },
+  }));
+  const { page, base } = await fixture(t, {
+    me: admin,
+    routes: {
+      'GET /me': () => reply(acting ? actingMe : admin),
+      'GET /campaigns': reply(rows),
+      'GET /act-as': reply([{ id: gmId, handle: longHandle, count: 1 }]),
+      'POST /act-as': () => {
+        acting = true;
+        return { status: 204 };
+      },
+      'POST /act-as/stop': () => {
+        stopCount++;
+        acting = false;
+        return { status: 204 };
+      },
+    },
+  });
+  await page.goto(base);
+  await page.getByRole('heading', { name: 'Your campaigns', exact: true }).waitFor();
+  await page.locator('.profile summary').click();
+  await button(page, 'Act as GM…').click();
+  const dialog = page.getByRole('dialog', { name: 'Act as GM' });
+  await visible(dialog);
+  await dialog.locator('option').filter({ hasText: longHandle }).waitFor({ state: 'attached' });
+  await dialog.locator('.role-warning').filter({ hasText: /live/i }).waitFor();
+  await button(dialog, 'Cancel').click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await dialog.count(), 0);
+
+  await button(page, 'Act as GM…').click();
+  const liveDialog = page.getByRole('dialog', { name: 'Act as GM' });
+  await visible(liveDialog);
+  await field(liveDialog, 'Choose a GM').selectOption(gmId);
+  const switched = await submit(page, 'POST', '/act-as', () => button(liveDialog, 'Continue as GM').click());
+  assert.deepEqual(switched, { status: 204, data: { gmId } });
+  const banner = page.locator('.acting-banner');
+  await visible(banner);
+  await banner.locator('p').filter({ hasText: `Acting as GM: ${longHandle}` }).waitFor();
+  await banner.locator('p').filter({ hasText: /live/i }).waitFor();
+  assert.equal(await page.getByText('Act as GM…', { exact: true }).count(), 0);
+  assert.equal(new URL(page.url()).pathname, '/');
+
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForFunction(() => scrollY > 0);
+    const box = await banner.boundingBox();
+    assert.ok(box && box.y >= -1 && box.y <= 1, `Banner is sticky at ${width}px: ${box?.y}`);
+    assert.ok(await button(page, 'Return to Superadmin').evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight && rect.height >= 44;
+    }), `Return button fits at ${width}px`);
+    assert.ok(await noOverflow(page), `Overflow at ${width}px`);
+    await page.evaluate(() => scrollTo(0, 0));
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const stopped = await submit(page, 'POST', '/act-as/stop', () => button(page, 'Return to Superadmin').click());
+  assert.equal(stopped.status, 204);
+  assert.equal(stopCount, 1);
+  await banner.waitFor({ state: 'detached' });
+  await page.getByRole('heading', { name: 'Your campaigns', exact: true }).waitFor();
+  await visible(page.getByRole('link', { name: 'Calendar', exact: true }));
+  await page.locator('.profile summary').click();
+  await visible(button(page, 'Act as GM…'));
+  assert.equal(new URL(page.url()).pathname, '/');
 });
